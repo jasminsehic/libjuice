@@ -551,6 +551,7 @@ int conn_mux_process(conn_registry_t *registry, struct pollfd *pfds) {
 			if (agent_transport_ready(agent) == 1 && agent->gathering_pending) {
 				agent->gathering_pending = false;
 				if (agent_finish_gathering(agent) < 0) {
+					close_agent_transport(agent);
 					conn_impl->finished = true;
 					agent_conn_fail(agent);
 					continue;
@@ -571,6 +572,7 @@ int conn_mux_process(conn_registry_t *registry, struct pollfd *pfds) {
 					if (ret == 0) continue;
 					if (ret <= 0) break;
 					if (agent_conn_recv(agent, buffer, (size_t)ret, &src) != 0) {
+						close_agent_transport(agent);
 						conn_impl->finished = true;
 						break;
 					}
@@ -581,6 +583,7 @@ int conn_mux_process(conn_registry_t *registry, struct pollfd *pfds) {
 				}
 				if (ret < 0 && ret != -SEAGAIN && ret != -SEWOULDBLOCK) {
 					JLOG_WARN("Transport UDP receive failed");
+					close_agent_transport(agent);
 					conn_impl->finished = true;
 					agent_conn_fail(agent);
 					continue;
