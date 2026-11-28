@@ -7,6 +7,7 @@
  */
 
 #include "conn.h"
+#include "agent_transport.h"
 #include "agent.h"
 #include "conn_mux.h"
 #include "conn_poll.h"
@@ -22,13 +23,14 @@
 
 static conn_mode_entry_t mode_entries[MODE_ENTRIES_SIZE] = {
     {conn_poll_registry_init, conn_poll_registry_cleanup, conn_poll_init, conn_poll_cleanup,
-     conn_poll_lock, conn_poll_unlock, conn_poll_interrupt, conn_poll_send, conn_poll_tcp_connect, conn_poll_get_addrs,
+     conn_poll_lock, conn_poll_unlock, conn_poll_interrupt, conn_poll_send, conn_poll_send_domain,
+     conn_poll_tcp_connect, conn_poll_get_addrs,
      NULL, NULL, NULL, MUTEX_INITIALIZER, NULL},
     {conn_mux_registry_init, conn_mux_registry_cleanup, conn_mux_init, conn_mux_cleanup,
-     conn_mux_lock, conn_mux_unlock, conn_mux_interrupt, conn_mux_send, NULL, conn_mux_get_addrs,
+     conn_mux_lock, conn_mux_unlock, conn_mux_interrupt, conn_mux_send, NULL, NULL, conn_mux_get_addrs,
      conn_mux_listen, conn_mux_get_registry, conn_mux_can_release_registry, MUTEX_INITIALIZER, NULL},
     {NULL, NULL, conn_thread_init, conn_thread_cleanup,
-     conn_thread_lock, conn_thread_unlock, conn_thread_interrupt, conn_thread_send, NULL, conn_thread_get_addrs,
+     conn_thread_lock, conn_thread_unlock, conn_thread_interrupt, conn_thread_send, NULL, NULL, conn_thread_get_addrs,
      NULL, NULL, NULL, MUTEX_INITIALIZER, NULL}
 };
 
@@ -181,6 +183,7 @@ int conn_create(juice_agent_t *agent, udp_socket_config_t *config) {
 			return -1;
 		}
 
+
 		agent->conn_index = -1;
 	}
 
@@ -242,21 +245,74 @@ int conn_interrupt(juice_agent_t *agent) {
 	return get_agent_mode_entry(agent)->interrupt_func(agent);
 }
 
-int conn_send(juice_agent_t *agent, const addr_record_t *dst, const char *data, size_t size,
-              int ds) {
+int conn_send(juice_agent_t *agent, const addr_record_t *dst, const char *hostname,
+              uint16_t port, const char *data, size_t size, int ds) {
 	if (!agent->conn_impl)
 		return -1;
 
-	return get_agent_mode_entry(agent)->send_func(agent, dst, data, size, ds);
+	conn_mode_entry_t *entry = get_agent_mode_entry(agent);
+	if (hostname && !dst->len && dst->socktype == SOCK_DGRAM) {
+		if (!entry->send_domain_func)
+			return -1;
+		return entry->send_domain_func(agent, hostname, port, data, size, ds);
+	}
+
+	return entry->send_func(agent, dst, data, size, ds);
 }
 
-void conn_tcp_connect(juice_agent_t *agent, const addr_record_t *dst) {
+int conn_set_proxy(juice_agent_t *agent, const juice_socks5_proxy_t *config) {
+	if (agent->state != JUICE_STATE_DISCONNECTED || agent->conn_impl ||
+	    agent->candidate_pairs_count || *agent->remote.ice_ufrag)
+		return JUICE_ERR_FAILED;
+
+	if (agent->config.concurrency_mode != JUICE_CONCURRENCY_MODE_POLL)
+		return JUICE_ERR_INVALID;
+
+	if (!config->host || !*config->host || strlen(config->host) > 255 || !config->port ||
+	    !!config->username != !!config->password ||
+	    (config->username && (!*config->username || !*config->password ||
+	                         strlen(config->username) > 255 || strlen(config->password) > 255)))
+		return JUICE_ERR_INVALID;
+
+	return agent_transport_set_proxy(agent, config);
+}
+
+void conn_transport_destroy(juice_agent_t *agent) {
+	agent_transport_destroy(agent);
+}
+
+bool conn_transport_enabled(const juice_agent_t *agent) {
+	return agent_transport_enabled(agent);
+}
+
+bool conn_transport_resolve_hostnames(const juice_agent_t *agent) {
+	return agent_transport_resolve_hostnames_enabled(agent);
+}
+
+int conn_transport_open(juice_agent_t *agent) {
+	return agent_transport_open(agent);
+}
+
+int conn_transport_ready(const juice_agent_t *agent) {
+	return agent_transport_ready(agent);
+}
+
+void conn_transport_close(juice_agent_t *agent) {
+	agent_transport_close(agent);
+}
+
+int conn_transport_get_server(juice_agent_t *agent, addr_record_t *server) {
+	return agent_transport_get_server(agent, server);
+}
+
+void conn_tcp_connect(juice_agent_t *agent, const addr_record_t *dst,
+                      const char *hostname, uint16_t port) {
 	if (!agent->conn_impl)
 		return;
 
 	conn_mode_entry_t *entry = get_agent_mode_entry(agent);
 	if (entry->tcp_connect_func)
-		entry->tcp_connect_func(agent, dst);
+		entry->tcp_connect_func(agent, dst, hostname, port);
 }
 
 int conn_get_addrs(juice_agent_t *agent, addr_record_t *records, size_t size) {

@@ -11,6 +11,8 @@
 #include "stun.h"
 #include "tcp.h"
 #include "thread.h"
+#include "timestamp.h"
+#include "udp.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -109,7 +111,291 @@ void run_passive_ice_tcp(socket_t server_socket) {
 	closesocket(server_socket);
 }
 
+
+typedef struct tcp_proxy_fixture {
+	socket_t listener;
+	socket_t relay;
+	socket_t udp_control;
+	socket_t tunnel;
+	atomic(bool) ready;
+	atomic(bool) connected;
+	atomic(bool) stop;
+	thread_t thread;
+	uint16_t target_port;
+} tcp_proxy_fixture_t;
+
+static int proxy_read(socket_t sock, unsigned char *buffer, size_t size) {
+	timestamp_t deadline = current_timestamp() + 5000;
+	while (size) {
+		timediff_t left = deadline - current_timestamp();
+		if (left <= 0) return -1;
+		struct pollfd pfd = {sock, POLLIN, 0};
+		if (poll(&pfd, 1, (int)left) <= 0 || !(pfd.revents & POLLIN)) return -1;
+		int n = recv(sock, (char *)buffer, (int)size, 0);
+		if (n <= 0) return -1;
+		buffer += n; size -= (size_t)n;
+	}
+	return 0;
+}
+
+static int proxy_write(socket_t sock, const unsigned char *buffer, size_t size) {
+	timestamp_t deadline = current_timestamp() + 5000;
+	while (size) {
+		timediff_t left = deadline - current_timestamp();
+		if (left <= 0) return -1;
+		struct pollfd pfd = {sock, POLLOUT, 0};
+		if (poll(&pfd, 1, (int)left) <= 0 || !(pfd.revents & POLLOUT)) return -1;
+#ifdef MSG_NOSIGNAL
+		int flags = MSG_NOSIGNAL;
+#else
+		int flags = 0;
+#endif
+		int n = send(sock, (const char *)buffer, (int)size, flags);
+		if (n <= 0) return -1;
+		buffer += n; size -= (size_t)n;
+	}
+	return 0;
+}
+
+static int tcp_proxy_negotiate(socket_t sock) {
+	unsigned char greeting[3], response[2];
+	if (proxy_read(sock, greeting, sizeof(greeting)) || greeting[0] != 5 ||
+	    greeting[1] != 1 || greeting[2] != 2)
+		return -1;
+	response[0] = 5; response[1] = 2;
+	if (proxy_write(sock, response, 2))
+		return -1;
+	const unsigned char expected[] = {1, 4, 'u', 's', 'e', 'r', 4, 'p', 'a', 's', 's'};
+	unsigned char auth[sizeof(expected)];
+	if (proxy_read(sock, auth, sizeof(auth)) || memcmp(auth, expected, sizeof(expected)))
+		return -1;
+	response[0] = 1; response[1] = 0;
+	return proxy_write(sock, response, 2);
+}
+
+static socket_t tcp_proxy_accept(tcp_proxy_fixture_t *fixture) {
+	while (!atomic_load(&fixture->stop)) {
+		struct pollfd pfd = {fixture->listener, POLLIN, 0};
+		if (poll(&pfd, 1, 50) > 0)
+			return accept(fixture->listener, NULL, NULL);
+	}
+	return INVALID_SOCKET;
+}
+
+static thread_return_t THREAD_CALL tcp_proxy_run(void *arg) {
+	tcp_proxy_fixture_t *fixture = arg;
+	socket_t control = tcp_proxy_accept(fixture);
+	if (control == INVALID_SOCKET || tcp_proxy_negotiate(control))
+		goto done;
+	unsigned char request[10], reply[10] = {5, 0, 0, 1, 127, 0, 0, 1, 0, 0};
+	if (proxy_read(control, request, sizeof(request)) || request[0] != 5 ||
+	    request[1] != 3 || request[2] != 0)
+		goto done;
+	uint16_t relay_port = udp_get_port(fixture->relay);
+	reply[8] = (unsigned char)(relay_port >> 8);
+	reply[9] = (unsigned char)relay_port;
+	if (proxy_write(control, reply, sizeof(reply)))
+		goto done;
+	fixture->udp_control = control;
+	atomic_store(&fixture->ready, true);
+
+	socket_t client = tcp_proxy_accept(fixture);
+	if (client == INVALID_SOCKET || tcp_proxy_negotiate(client))
+		goto done;
+	uint16_t target_port;
+	if (proxy_read(client, request, sizeof(request)))
+		goto done;
+	memcpy(&target_port, request + 8, sizeof(target_port));
+	if (request[0] != 5 || request[1] != 1 || request[2] != 0 || request[3] != 1 ||
+	    ntohs(target_port) != fixture->target_port)
+		goto done;
+
+	struct sockaddr_in target_addr = {0};
+	target_addr.sin_family = AF_INET;
+	memcpy(&target_addr.sin_addr, request + 4, 4);
+	memcpy(&target_addr.sin_port, request + 8, 2);
+	fixture->tunnel = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (fixture->tunnel == INVALID_SOCKET ||
+	    connect(fixture->tunnel, (const struct sockaddr *)&target_addr, sizeof(target_addr)))
+		goto done;
+	if (proxy_write(client, reply, sizeof(reply)))
+		goto done;
+	atomic_store(&fixture->connected, true);
+
+	while (!atomic_load(&fixture->stop)) {
+		struct pollfd pfds[2] = {{client, POLLIN, 0}, {fixture->tunnel, POLLIN, 0}};
+		if (poll(pfds, 2, 50) < 0) break;
+		for (int i = 0; i < 2; ++i) {
+			if (pfds[i].revents & (POLLERR | POLLNVAL)) goto relay_done;
+			if (pfds[i].revents & POLLIN) {
+				unsigned char buffer[2048];
+				int n = recv(pfds[i].fd, (char *)buffer, sizeof(buffer), 0);
+				if (n <= 0 || proxy_write(pfds[1 - i].fd, buffer, (size_t)n))
+					goto relay_done;
+			}
+			if ((pfds[i].revents & POLLHUP) && !(pfds[i].revents & POLLIN)) goto relay_done;
+		}
+	}
+relay_done:
+	closesocket(client);
+done:
+	if (fixture->tunnel != INVALID_SOCKET) closesocket(fixture->tunnel);
+	while (control != INVALID_SOCKET && !atomic_load(&fixture->stop)) {
+		struct pollfd pfd = {control, POLLIN, 0};
+		if (poll(&pfd, 1, 50) > 0 && pfd.revents)
+			break;
+	}
+	if (control != INVALID_SOCKET) closesocket(control);
+	return (thread_return_t)0;
+}
+
+static atomic(bool) tcp_socks5_received = false;
+
+static void on_tcp_socks5_recv(juice_agent_t *agent, const char *data, size_t size, void *user_ptr) {
+	(void)agent;
+	(void)user_ptr;
+	if (size == 5 && memcmp(data, "reply", 5) == 0)
+		atomic_store(&tcp_socks5_received, true);
+}
+
+static thread_return_t THREAD_CALL tcp_passive_run(void *arg) {
+	socket_t server = *(socket_t *)arg;
+	socket_t client = accept(server, NULL, NULL);
+	if (client == INVALID_SOCKET)
+		goto done;
+
+	tcp_ice_read_context_t read_context = {0};
+	tcp_ice_write_context_t write_context = {0};
+	for (;;) {
+		int len = _juice_tcp_ice_read(client, &read_context);
+		if (len <= 0)
+			break;
+		if (len == 4 && memcmp(read_context.buffer, "test", 4) == 0) {
+			_juice_tcp_ice_write(client, "reply", 5, &write_context);
+			break;
+		}
+
+		stun_message_t msg = {0};
+		if (_juice_stun_read(read_context.buffer, len, &msg) < 0 ||
+		    msg.msg_class != STUN_CLASS_REQUEST)
+			continue;
+		msg.msg_class = STUN_CLASS_RESP_SUCCESS;
+		msg.msg_method = STUN_METHOD_BINDING;
+		msg.priority = 0;
+		msg.has_ice_controlling = false;
+		char buffer[STUN_WRITE_BUFFER_SIZE];
+		len = _juice_stun_write(buffer, sizeof(buffer), &msg, ICE_PWD);
+		if (len < 0 || _juice_tcp_ice_write(client, buffer, (size_t)len, &write_context) < 0)
+			break;
+	}
+	closesocket(client);
+done:
+	closesocket(server);
+	return (thread_return_t)0;
+}
+
+int test_socks5_tcp(void) {
+	atomic_store(&local_gathered_ice_tcp_candidate, false);
+	juice_config_t config = {0};
+	config.cb_candidate = on_candidate;
+	config.cb_recv = on_tcp_socks5_recv;
+	atomic_store(&tcp_socks5_received, false);
+	juice_agent_t *agent = juice_create(&config);
+	if (!agent) return -1;
+
+	socket_t server = start_ice_tcp_server(0);
+	if (server == INVALID_SOCKET) { juice_destroy(agent); return -1; }
+	struct sockaddr_in server_addr = {0};
+	socklen_t server_len = sizeof(server_addr);
+	if (getsockname(server, (struct sockaddr *)&server_addr, &server_len)) {
+		closesocket(server); juice_destroy(agent); return -1;
+	}
+
+	tcp_proxy_fixture_t fixture = {0};
+	fixture.listener = fixture.relay = fixture.udp_control = fixture.tunnel = INVALID_SOCKET;
+	fixture.target_port = ntohs(server_addr.sin_port);
+	udp_socket_config_t udp_config = {"127.0.0.1", 0, 0};
+	fixture.relay = udp_create_socket(&udp_config);
+	fixture.listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	struct sockaddr_in proxy_addr = {0};
+	proxy_addr.sin_family = AF_INET;
+	proxy_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	socklen_t proxy_len = sizeof(proxy_addr);
+	int ret = -1;
+	if (fixture.relay == INVALID_SOCKET || fixture.listener == INVALID_SOCKET ||
+	    bind(fixture.listener, (const struct sockaddr *)&proxy_addr, sizeof(proxy_addr)) ||
+	    getsockname(fixture.listener, (struct sockaddr *)&proxy_addr, &proxy_len) ||
+	    listen(fixture.listener, 2))
+		goto done;
+
+	if (juice_set_local_ice_attributes(agent, "ufrag", ICE_PWD) ||
+	    juice_set_ice_tcp_mode(agent, JUICE_ICE_TCP_MODE_ACTIVE))
+		goto done;
+	juice_socks5_proxy_t proxy = {"127.0.0.1", ntohs(proxy_addr.sin_port), "user", "pass", false};
+	if (juice_set_socks5_proxy(agent, &proxy))
+		goto done;
+
+	char sdp[JUICE_MAX_SDP_STRING_LEN];
+	snprintf(sdp, sizeof(sdp),
+	         "a=ice-ufrag:remote\r\n"
+	         "a=ice-pwd:%s\r\n"
+	         "a=candidate:1 1 TCP 2122316799 127.0.0.1 %hu typ host tcptype passive\r\n",
+	         ICE_PWD, ntohs(server_addr.sin_port));
+	if (juice_set_remote_description(agent, sdp) ||
+	    thread_init(&fixture.thread, tcp_proxy_run, &fixture))
+		goto done;
+	if (juice_gather_candidates(agent))
+		goto stop_thread;
+	timestamp_t ready_deadline = current_timestamp() + 5000;
+	while (!atomic_load(&fixture.ready) && current_timestamp() < ready_deadline)
+		sleep(1);
+	if (!atomic_load(&fixture.ready))
+		goto stop_thread;
+
+	if (juice_get_local_description(agent, sdp, sizeof(sdp)) ||
+	    !strstr(sdp, "typ host tcptype active") ||
+	    !atomic_load(&local_gathered_ice_tcp_candidate))
+		goto stop_thread;
+
+	timestamp_t connect_deadline = current_timestamp() + 5000;
+	while (!atomic_load(&fixture.connected) && current_timestamp() < connect_deadline)
+		sleep(1);
+	if (!atomic_load(&fixture.connected))
+		goto stop_thread;
+
+	thread_t passive;
+	if (thread_init(&passive, tcp_passive_run, &server))
+		goto stop_thread;
+	timestamp_t deadline = current_timestamp() + 10000;
+	while (juice_get_state(agent) != JUICE_STATE_COMPLETED &&
+	       juice_get_state(agent) != JUICE_STATE_CONNECTED && current_timestamp() < deadline)
+		sleep(1);
+	if ((juice_get_state(agent) == JUICE_STATE_CONNECTED ||
+	     juice_get_state(agent) == JUICE_STATE_COMPLETED) && juice_send(agent, "test", 4) == JUICE_ERR_SUCCESS) {
+		timestamp_t recv_deadline = current_timestamp() + 5000;
+		while (!atomic_load(&tcp_socks5_received) && current_timestamp() < recv_deadline)
+			sleep(1);
+		if (atomic_load(&tcp_socks5_received))
+			ret = 0;
+	}
+	juice_destroy(agent);
+	agent = NULL;
+	thread_join(passive, NULL);
+	server = INVALID_SOCKET;
+
+stop_thread:
+	atomic_store(&fixture.stop, true);
+	thread_join(fixture.thread, NULL);
+done:
+	juice_destroy(agent);
+	if (server != INVALID_SOCKET) closesocket(server);
+	if (fixture.listener != INVALID_SOCKET) closesocket(fixture.listener);
+	if (fixture.relay != INVALID_SOCKET) closesocket(fixture.relay);
+	return ret;
+}
+
 int test_tcp() {
+	atomic_store(&local_gathered_ice_tcp_candidate, false);
 	juice_config_t config;
 	memset(&config, 0, sizeof(config));
 
