@@ -110,8 +110,9 @@ int conn_thread_process(juice_agent_t *agent, struct pollfd *pfds) {
 	}
 
 	if (agent_transport_enabled(agent)) {
+		transport_event_t event = {pfds[1].fd, 0, transport_events_from_poll(pfds[1].revents)};
 		int ret = pfds[1].revents ?
-		          agent_transport_poll_process(agent, conn_impl->sock, pfds + 1) : 0;
+		          agent_transport_event_process(agent, conn_impl->sock, &event) : 0;
 		int open_status = agent_transport_ready(agent);
 		if (open_status < 0 || ret < 0) {
 			agent_transport_close(agent);
