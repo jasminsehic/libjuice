@@ -229,5 +229,5 @@ JUICE_EXPORT int juice_set_socks5_proxy(juice_agent_t *agent, const juice_socks5
 	if (!agent || !proxy)
 		return JUICE_ERR_INVALID;
 
-	return agent_set_socks5_proxy(agent, proxy);
+	return conn_set_proxy(agent, proxy);
 }
