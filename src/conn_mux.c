@@ -504,19 +504,30 @@ int conn_mux_process(conn_registry_t *registry, struct pollfd *pfds) {
 				struct pollfd *pfd = pfds + conn_impl->transport_index;
 				if (pfd->revents) {
 					transport_event_t event = {pfd->fd, 0, transport_events_from_poll(pfd->revents)};
-					if (agent_transport_event_process(agent, conn_impl->udp_sock, &event) < 0) {
+					int event_status = agent_transport_event_process(agent, conn_impl->udp_sock, &event);
+					if (event_status < 0) {
 						JLOG_WARN("Transport event processing failed");
+						conn_impl->finished = true;
+						agent_conn_fail(agent);
+						continue;
+					}
+					if (event_status > 0) {
+						JLOG_WARN("Transport control connection lost");
+						agent_transport_close(agent);
 						conn_impl->finished = true;
 						agent_conn_fail(agent);
 						continue;
 					}
 				}
 			}
-			if (agent_transport_ready(agent) < 0) {
+			int open_status = agent_transport_ready(agent);
+			if (open_status < 0) {
 				conn_impl->finished = true;
 				agent_conn_fail(agent);
 				continue;
 			}
+			if (open_status == 0)
+				continue;
 			if (agent_transport_ready(agent) == 1 && agent->gathering_pending) {
 				agent->gathering_pending = false;
 				if (agent_finish_gathering(agent) < 0) {
