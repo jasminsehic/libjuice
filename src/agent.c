@@ -332,7 +332,7 @@ int agent_gather_candidates(juice_agent_t *agent) {
 	conn_unlock(agent);
 	conn_interrupt(agent);
 
-	if (!conn_poll_destination_hostnames(agent) &&
+	if (!conn_poll_proxy_hostnames(agent) &&
 	    agent_proxy_has_nonnumeric_server_hostnames(&agent->config)) {
 		// Resolve server hostnames in a separate thread as it may block
 		JLOG_DEBUG("Starting resolver thread for servers");
@@ -911,7 +911,7 @@ void agent_register_entry_for_candidate_pair(juice_agent_t *agent, ice_candidate
 	entry->pair = pair;
 	entry->record = pair->remote->resolved;
 	entry->relay_entry = relay_entry;
-	if (conn_poll_destination_hostnames(agent) && !entry->record.len &&
+	if (conn_poll_proxy_hostnames(agent) && !entry->record.len &&
 	    pair->remote->transport == ICE_CANDIDATE_TRANSPORT_UDP &&
 	    !addr_is_numeric_hostname(pair->remote->hostname)) {
 		char *end = NULL;
@@ -2496,7 +2496,7 @@ int agent_add_candidate_pair(juice_agent_t *agent, ice_candidate_t *local, // lo
 
 	// TURN CreatePermission requires a numeric peer IP address. SOCKS5 domain-name
 	// forwarding cannot resolve the peer address embedded in a TURN request.
-	if (conn_poll_destination_hostnames(agent) && local &&
+	if (conn_poll_proxy_hostnames(agent) && local &&
 	    local->type == ICE_CANDIDATE_TYPE_RELAYED && !remote->resolved.len &&
 	    !addr_is_numeric_hostname(remote->hostname)) {
 		JLOG_INFO("Ignoring unresolved remote hostname for TURN-relayed candidate pair");
