@@ -375,10 +375,23 @@ static int test_tcp_domain_connect(void) {
 	deadline = current_timestamp() + 5000;
 	connected = false;
 	while (current_timestamp() < deadline) {
-		struct pollfd pfd = {sock, socks5_tcp_events(session), 0};
+		unsigned int interests = socks5_tcp_events(session);
+		short poll_events = 0;
+		if (interests & TRANSPORT_EVENT_READ)
+			poll_events |= POLLIN;
+		if (interests & TRANSPORT_EVENT_WRITE)
+			poll_events |= POLLOUT;
+		struct pollfd pfd = {sock, poll_events, 0};
 		if (poll(&pfd, 1, 50) < 0)
 			goto done;
-		int state = socks5_tcp_process(session, sock, pfd.revents);
+		unsigned int ready = 0;
+		if (pfd.revents & (POLLIN | POLLPRI))
+			ready |= TRANSPORT_EVENT_READ;
+		if (pfd.revents & POLLOUT)
+			ready |= TRANSPORT_EVENT_WRITE;
+		if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
+			ready |= TRANSPORT_EVENT_ERROR;
+		int state = socks5_tcp_process(session, sock, ready);
 		if (state < 0)
 			goto done;
 		if (state > 0) {
