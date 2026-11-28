@@ -19,6 +19,26 @@
 
 #define BUFFER_SIZE 4096
 
+static short poll_events_from_transport(unsigned int events) {
+	short result = 0;
+	if (events & TRANSPORT_EVENT_READ)
+		result |= POLLIN;
+	if (events & TRANSPORT_EVENT_WRITE)
+		result |= POLLOUT;
+	return result;
+}
+
+static unsigned int transport_events_from_poll(short events) {
+	unsigned int result = 0;
+	if (events & (POLLIN | POLLPRI))
+		result |= TRANSPORT_EVENT_READ;
+	if (events & POLLOUT)
+		result |= TRANSPORT_EVENT_WRITE;
+	if (events & (POLLERR | POLLHUP | POLLNVAL))
+		result |= TRANSPORT_EVENT_ERROR;
+	return result;
+}
+
 typedef struct conn_impl {
 	thread_t thread;
 	socket_t sock;
@@ -56,7 +76,14 @@ int conn_thread_prepare(juice_agent_t *agent, struct pollfd *pfds, timestamp_t *
 	int count = 1;
 	*next_timestamp = conn_impl->next_timestamp;
 	if (agent_transport_enabled(agent)) {
-		count += agent_transport_poll_prepare(agent, pfds + count);
+		transport_event_t event;
+		int event_count = agent_transport_event_prepare(agent, &event);
+		if (event_count > 0) {
+			pfds[count].fd = event.socket;
+			pfds[count].events = poll_events_from_transport(event.interests);
+			pfds[count].revents = 0;
+			count += event_count;
+		}
 		timestamp_t deadline = agent_transport_ready(agent) == 0 ? agent_transport_deadline(agent) : 0;
 		if (deadline && *next_timestamp > deadline)
 			*next_timestamp = deadline;
