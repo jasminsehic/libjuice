@@ -57,7 +57,7 @@ int conn_thread_prepare(juice_agent_t *agent, struct pollfd *pfds, timestamp_t *
 	*next_timestamp = conn_impl->next_timestamp;
 	if (agent_transport_enabled(agent)) {
 		count += agent_transport_poll_prepare(agent, pfds + count);
-		timestamp_t deadline = agent_transport_deadline(agent);
+		timestamp_t deadline = agent_transport_ready(agent) == 0 ? agent_transport_deadline(agent) : 0;
 		if (deadline && *next_timestamp > deadline)
 			*next_timestamp = deadline;
 	}
