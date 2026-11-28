@@ -9,7 +9,8 @@
 #ifndef JUICE_AGENT_TRANSPORT_H
 #define JUICE_AGENT_TRANSPORT_H
 
-#include "agent.h"
+#include "addr.h"
+#include "juice.h"
 
 #include <stdbool.h>
 #include <stddef.h>
