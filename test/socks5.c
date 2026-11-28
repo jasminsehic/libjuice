@@ -644,7 +644,7 @@ static int test_connection(const test_connection_options_t *options) {
 		config.stun_server_port = fixture.port;
 	}
 	a = juice_create(&config);
-	config.concurrency_mode = JUICE_CONCURRENCY_MODE_POLL;
+	config.concurrency_mode = options->concurrency_mode;
 	config.stun_server_host = NULL;
 	config.turn_servers = NULL;
 	config.turn_servers_count = 0;
