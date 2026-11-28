@@ -257,11 +257,8 @@ int conn_poll_prepare(conn_registry_t *registry, pfds_record_t *pfds, timestamp_
 
 		assert(i < pfds->size);
 
-		if (agent->proxy) {
-			struct pollfd *proxy_pfd = pfds->pfds + i++;
-			proxy_pfd->fd = socks5_control_socket(agent->proxy);
-			proxy_pfd->events = POLLIN;
-		}
+		if (agent->proxy)
+			i += (nfds_t)socks5_poll_prepare(agent->proxy, pfds->pfds + i);
 
 		struct pollfd *udp_pfd = pfds->pfds + i;
 		udp_pfd->fd = conn_impl->udp_sock;
@@ -564,12 +561,13 @@ int conn_poll_process(conn_registry_t *registry, pfds_record_t *pfds) {
 
 		if (agent->proxy) {
 			struct pollfd *proxy_pfd = pfds->pfds + i++;
-			if (proxy_pfd->fd != socks5_control_socket(agent->proxy) || i >= pfds->size)
+			int ret = socks5_poll_process(agent->proxy, proxy_pfd);
+			if (ret < 0 || i >= pfds->size)
 				break;
-			if (proxy_pfd->revents) {
+			if (ret > 0) {
 				JLOG_WARN("SOCKS5 control connection lost");
 				mutex_lock(&conn_impl->send_mutex);
-				socks5_close(agent->proxy);
+				conn_poll_proxy_close(agent);
 				mutex_unlock(&conn_impl->send_mutex);
 				conn_impl->state = CONN_STATE_FINISHED;
 				agent_conn_fail(agent);
@@ -586,7 +584,7 @@ int conn_poll_process(conn_registry_t *registry, pfds_record_t *pfds) {
 		i++;
 		if (agent->proxy && conn_impl->state == CONN_STATE_FINISHED) {
 			mutex_lock(&conn_impl->send_mutex);
-			socks5_close(agent->proxy);
+			conn_poll_proxy_close(agent);
 			mutex_unlock(&conn_impl->send_mutex);
 		}
 
@@ -678,7 +676,7 @@ void conn_poll_cleanup(juice_agent_t *agent) {
 
 	mutex_destroy(&conn_impl->send_mutex);
 	if (agent->proxy)
-		socks5_close(agent->proxy);
+		conn_poll_proxy_close(agent);
 	else
 		closesocket(conn_impl->udp_sock);
 	closesocket(conn_impl->tcp_sock);

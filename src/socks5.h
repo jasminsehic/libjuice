@@ -38,13 +38,14 @@ typedef struct socks5_tcp_state {
 } socks5_tcp_state_t;
 
 int socks5_open(socks5_t *proxy, const udp_socket_config_t *config);
+int socks5_poll_prepare(socks5_t *proxy, struct pollfd *pfd);
+int socks5_poll_process(socks5_t *proxy, const struct pollfd *pfd);
 int socks5_tcp_start(socks5_t *proxy, const addr_record_t *dst, socket_t *sock,
                      socks5_tcp_state_t *state);
 short socks5_tcp_events(const socks5_tcp_state_t *state);
 int socks5_tcp_process(socks5_t *proxy, socket_t sock, const addr_record_t *dst,
                        socks5_tcp_state_t *state, short events);
 void socks5_close(socks5_t *proxy);
-socket_t socks5_control_socket(socks5_t *proxy);
 socket_t socks5_udp_socket(socks5_t *proxy);
 bool socks5_proxy_hostnames(socks5_t *proxy);
 int socks5_get_server(socks5_t *proxy, addr_record_t *server);

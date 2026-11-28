@@ -342,8 +342,17 @@ int socks5_open(socks5_t *proxy, const udp_socket_config_t *config) {
 	return -1;
 }
 
-socket_t socks5_control_socket(socks5_t *proxy) {
-	return proxy->control_sock;
+int socks5_poll_prepare(socks5_t *proxy, struct pollfd *pfd) {
+	pfd->fd = proxy->control_sock;
+	pfd->events = POLLIN;
+	pfd->revents = 0;
+	return 1;
+}
+
+int socks5_poll_process(socks5_t *proxy, const struct pollfd *pfd) {
+	if (pfd->fd != proxy->control_sock)
+		return -1;
+	return pfd->revents ? 1 : 0;
 }
 
 socket_t socks5_udp_socket(socks5_t *proxy) {
