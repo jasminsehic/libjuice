@@ -760,6 +760,10 @@ int test_socks5_udp(void) {
 		fprintf(stderr, "SOCKS5 thread transport test failed\\n");
 		return -1;
 	}
+	if (test_connection(&(test_connection_options_t){.concurrency_mode = JUICE_CONCURRENCY_MODE_MUX})) {
+		fprintf(stderr, "SOCKS5 MUX transport test failed\\n");
+		return -1;
+	}
 	if (test_connection(&(test_connection_options_t){.turn = true})) {
 		fprintf(stderr, "SOCKS5 TURN test failed\\n");
 		return -1;
