@@ -41,7 +41,7 @@ void *agent_transport_tcp_start(juice_agent_t *agent, const addr_record_t *dst,
                                 const char *hostname, uint16_t port, socket_t *sock);
 short agent_transport_tcp_events(const void *session);
 timestamp_t agent_transport_tcp_deadline(const void *session);
-int agent_transport_tcp_process(void *session, socket_t sock, short events);
+int agent_transport_tcp_process(void *session, socket_t sock, unsigned int events);
 void agent_transport_tcp_destroy(void *session);
 
 bool agent_transport_has_nonnumeric_server_hostnames(const juice_config_t *config);
