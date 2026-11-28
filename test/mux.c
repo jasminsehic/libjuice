@@ -133,13 +133,13 @@ int test_mux() {
 	                                             remoteAddr, JUICE_MAX_ADDRESS_STRING_LEN) == 0)) {
 		printf("Local address  1: %s\n", localAddr);
 		printf("Remote address 1: %s\n", remoteAddr);
-		success &= endswith(remoteAddr, ":60000");
+		snprintf(muxAddr, sizeof(muxAddr), "%s", remoteAddr);
 	}
 	if (success &= (juice_get_selected_addresses(agent2, localAddr, JUICE_MAX_ADDRESS_STRING_LEN,
 	                                             remoteAddr, JUICE_MAX_ADDRESS_STRING_LEN) == 0)) {
 		printf("Local address  2: %s\n", localAddr);
 		printf("Remote address 2: %s\n", remoteAddr);
-		success &= endswith(localAddr, ":60000");
+		success &= muxAddr[0] && strcmp(localAddr, muxAddr) == 0;
 	}
 
 	// Agent 1: destroy
