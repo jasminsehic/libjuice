@@ -345,10 +345,24 @@ static int test_tcp_domain_connect(void) {
 
 	deadline = current_timestamp() + 5000;
 	while (socks5_open_status(proxy) == 0 && current_timestamp() < deadline) {
-		struct pollfd pfd;
-		socks5_poll_prepare(proxy, &pfd);
+		transport_event_t event;
+		socks5_event_prepare(proxy, &event);
+		short interests = 0;
+		if (event.interests & TRANSPORT_EVENT_READ)
+			interests |= POLLIN;
+		if (event.interests & TRANSPORT_EVENT_WRITE)
+			interests |= POLLOUT;
+		struct pollfd pfd = {event.socket, interests, 0};
 		int ready = poll(&pfd, 1, 50);
-		if (ready < 0 || socks5_poll_process(proxy, udp_sock, &pfd) < 0)
+		if (ready < 0)
+			goto done;
+		if (pfd.revents & (POLLIN | POLLPRI))
+			event.ready |= TRANSPORT_EVENT_READ;
+		if (pfd.revents & POLLOUT)
+			event.ready |= TRANSPORT_EVENT_WRITE;
+		if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
+			event.ready |= TRANSPORT_EVENT_ERROR;
+		if (socks5_event_process(proxy, udp_sock, &event) < 0)
 			goto done;
 	}
 	if (socks5_open_status(proxy) != 1)
