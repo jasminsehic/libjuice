@@ -12,7 +12,6 @@
 #include "tcp.h"
 #include "udp.h"
 
-#include <poll.h>
 
 #include <string.h>
 
@@ -119,10 +118,6 @@ void *agent_transport_tcp_start(juice_agent_t *agent, const addr_record_t *dst,
 		return socks5_tcp_start((socks5_t *)agent->conn_transport, dst, hostname, port, sock);
 	*sock = tcp_create_socket(dst);
 	return NULL;
-}
-
-bool agent_transport_tcp_is_proxy(const void *session) {
-	return session != NULL;
 }
 
 short agent_transport_tcp_events(const void *session) {

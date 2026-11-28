@@ -37,7 +37,6 @@ int agent_transport_recv(juice_agent_t *agent, socket_t direct_socket, char *buf
                          size_t size, addr_record_t *src);
 void *agent_transport_tcp_start(juice_agent_t *agent, const addr_record_t *dst,
                                 const char *hostname, uint16_t port, socket_t *sock);
-bool agent_transport_tcp_is_proxy(const void *session);
 short agent_transport_tcp_events(const void *session);
 timestamp_t agent_transport_tcp_deadline(const void *session);
 int agent_transport_tcp_process(void *session, socket_t sock, short events);

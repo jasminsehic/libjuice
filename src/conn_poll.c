@@ -58,7 +58,6 @@ typedef struct pfds_record {
 int conn_poll_prepare(conn_registry_t *registry, pfds_record_t *pfds, timestamp_t *next_timestamp);
 int conn_poll_process(conn_registry_t *registry, pfds_record_t *pfds);
 void conn_poll_process_udp(juice_agent_t *agent, struct pollfd *pfd);
-int conn_poll_recv_udp(socket_t sock, char *buffer, size_t size, addr_record_t *src);
 void conn_poll_process_tcp(juice_agent_t *agent, struct pollfd *pfd);
 void conn_poll_change_tcp_fail(juice_agent_t *agent);
 void conn_poll_change_tcp_state(juice_agent_t *agent, tcp_state_t state);
@@ -310,24 +309,6 @@ void conn_poll_process_udp(juice_agent_t *agent, struct pollfd *pfd) {
 		}
 	}
 
-}
-
-int conn_poll_recv_udp(socket_t sock, char *buffer, size_t size, addr_record_t *src) {
-	JLOG_VERBOSE("Receiving datagram");
-	int len;
-	while ((len = udp_recvfrom(sock, buffer, size, src)) == 0) {
-		// Empty datagram, ignore
-	}
-
-	if (len < 0) {
-		if (sockerrno != SEAGAIN && sockerrno != SEWOULDBLOCK)
-			JLOG_ERROR("recvfrom failed, errno=%d", sockerrno);
-
-		return -sockerrno;
-	}
-
-	addr_unmap_inet6_v4mapped((struct sockaddr *)&src->addr, &src->len);
-	return len; // len > 0
 }
 
 void conn_poll_process_tcp(juice_agent_t *agent, struct pollfd *pfd) {
