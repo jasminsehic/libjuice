@@ -356,7 +356,7 @@ void socks5_close(socks5_t *proxy) {
 static int socks5_send_to(socks5_t *proxy, const addr_record_t *dst, const char *host,
                          uint16_t port, const char *data, size_t size) {
 	if (proxy->control_sock == INVALID_SOCKET || proxy->udp_sock == INVALID_SOCKET ||
-	    (!host && dst->socktype != SOCK_DGRAM))
+	    (!host && (!dst || dst->socktype != SOCK_DGRAM)))
 		return -1;
 	unsigned char header[SOCKS5_MAX_HEADER] = {0};
 	int length = host ? socks5_encode_domain(host, port, header + 3, sizeof(header) - 3)
