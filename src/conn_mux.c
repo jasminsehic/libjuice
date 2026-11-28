@@ -669,6 +669,8 @@ int conn_mux_init(juice_agent_t *agent, conn_registry_t *registry, udp_socket_co
 	conn_impl->udp_index = -1;
 	conn_impl->next_timestamp = current_timestamp();
 	if (agent_transport_enabled(agent)) {
+		// A private UDP socket associates relay traffic with this agent; the relay endpoint
+		// alone cannot distinguish multiple agents sharing the MUX registry.
 		udp_socket_config_t transport_config = *config;
 		transport_config.port_begin = 0;
 		transport_config.port_end = 0;
