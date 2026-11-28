@@ -707,17 +707,20 @@ int conn_mux_send(juice_agent_t *agent, const addr_record_t *dst, const char *da
 
 	mutex_lock(&registry_impl->send_mutex);
 
-	if (registry_impl->send_ds >= 0 && registry_impl->send_ds != ds) {
+	socket_t sock = conn_impl->udp_sock != INVALID_SOCKET ? conn_impl->udp_sock : registry_impl->sock;
+	if (agent_transport_enabled(agent)) {
+		if (udp_set_diffserv(sock, ds) < 0)
+			JLOG_VERBOSE("Unable to set Differentiated Services field");
+	} else if (registry_impl->send_ds >= 0 && registry_impl->send_ds != ds) {
 		JLOG_VERBOSE("Setting Differentiated Services field to 0x%X", ds);
-		if (udp_set_diffserv(registry_impl->sock, ds) == 0)
+		if (udp_set_diffserv(sock, ds) == 0)
 			registry_impl->send_ds = ds;
 		else
-			registry_impl->send_ds = -1; // disable for next time
+			registry_impl->send_ds = -1;
 	}
 
 	JLOG_VERBOSE("Sending datagram, size=%d", size);
 
-	socket_t sock = conn_impl->udp_sock != INVALID_SOCKET ? conn_impl->udp_sock : registry_impl->sock;
 	int ret;
 	if (agent_transport_enabled(agent)) {
 		ret = agent_transport_send(agent, sock, dst, data, size);
@@ -734,6 +737,20 @@ int conn_mux_send(juice_agent_t *agent, const addr_record_t *dst, const char *da
 			JLOG_WARN("Send failed, errno=%d", -ret);
 	}
 
+	mutex_unlock(&registry_impl->send_mutex);
+	return ret;
+}
+
+int conn_mux_send_domain(juice_agent_t *agent, const char *host, uint16_t port,
+                         const char *data, size_t size, int ds) {
+	conn_impl_t *conn_impl = agent->conn_impl;
+	if (!agent_transport_enabled(agent) || conn_impl->udp_sock == INVALID_SOCKET)
+		return -1;
+	registry_impl_t *registry_impl = conn_impl->registry->impl;
+	mutex_lock(&registry_impl->send_mutex);
+	if (udp_set_diffserv(conn_impl->udp_sock, ds) < 0)
+		JLOG_VERBOSE("Unable to set Differentiated Services field");
+	int ret = agent_transport_send_domain(agent, conn_impl->udp_sock, host, port, data, size);
 	mutex_unlock(&registry_impl->send_mutex);
 	return ret;
 }
