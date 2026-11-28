@@ -513,13 +513,20 @@ int conn_mux_process(conn_registry_t *registry, struct pollfd *pfds) {
 					int event_status = agent_transport_event_process(agent, conn_impl->udp_sock, &event);
 					if (event_status < 0) {
 						JLOG_WARN("Transport event processing failed");
+						registry_impl_t *registry_impl = registry->impl;
+						mutex_lock(&registry_impl->send_mutex);
+						agent_transport_close(agent);
+						mutex_unlock(&registry_impl->send_mutex);
 						conn_impl->finished = true;
 						agent_conn_fail(agent);
 						continue;
 					}
 					if (event_status > 0) {
 						JLOG_WARN("Transport control connection lost");
+						registry_impl_t *registry_impl = registry->impl;
+						mutex_lock(&registry_impl->send_mutex);
 						agent_transport_close(agent);
+						mutex_unlock(&registry_impl->send_mutex);
 						conn_impl->finished = true;
 						agent_conn_fail(agent);
 						continue;
