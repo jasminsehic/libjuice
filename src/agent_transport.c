@@ -297,7 +297,7 @@ void *agent_transport_tcp_start(juice_agent_t *agent, const addr_record_t *dst,
 
 unsigned int agent_transport_tcp_events(const void *session) {
 	const agent_transport_tcp_t *tcp = session;
-	return tcp ? tcp->ops->events(tcp->impl) : POLLOUT;
+	return tcp ? tcp->ops->events(tcp->impl) : TRANSPORT_EVENT_WRITE;
 }
 
 timestamp_t agent_transport_tcp_deadline(const void *session) {
