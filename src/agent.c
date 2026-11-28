@@ -39,6 +39,11 @@
 #define BUFFER_SIZE 4096
 #define DEFAULT_MAX_RECORDS_COUNT 8
 
+static bool agent_pin_server(juice_agent_t *agent, agent_stun_entry_t *entry,
+                             const addr_record_t *src, const addr_record_t *relayed);
+static bool agent_pin_candidate(juice_agent_t *agent, agent_stun_entry_t *entry,
+                                const addr_record_t *src);
+
 static char *alloc_string_copy(const char *orig, bool *alloc_failed) {
 	if (!orig)
 		return NULL;
@@ -290,7 +295,8 @@ int agent_finish_gathering(juice_agent_t *agent) {
 		}
 	}
 
-	if (agent->ice_tcp_mode == JUICE_ICE_TCP_MODE_ACTIVE) {
+	if (agent->ice_tcp_mode == JUICE_ICE_TCP_MODE_ACTIVE &&
+	    agent->config.concurrency_mode != JUICE_CONCURRENCY_MODE_MUX) {
 		if (records_count > 0 || has_transport_server) {
 			// RFC 6544: The connection-address encoded into the candidate-attribute for
 			// active candidates MUST be set to the IP address that will be used for the
@@ -1464,7 +1470,7 @@ int agent_dispatch_stun(juice_agent_t *agent, void *buf, size_t size, stun_messa
 		if (entry->destination_hostname &&
 		    (entry->type != AGENT_STUN_ENTRY_TYPE_SERVER || !STUN_IS_RESPONSE(msg->msg_class) ||
 		     msg->has_integrity || (msg->msg_class == STUN_CLASS_RESP_SUCCESS && !msg->mapped.len) ||
-		     !agent_transport_pin_server(agent, entry, src, relayed)))
+		     !agent_pin_server(agent, entry, src, relayed)))
 			return -1;
 		return agent_process_stun_binding(agent, msg, entry, src, relayed);
 
@@ -1489,7 +1495,7 @@ int agent_dispatch_stun(juice_agent_t *agent, void *buf, size_t size, stun_messa
 					return -1;
 			}
 
-			if (!agent_transport_pin_server(agent, entry, src, relayed))
+			if (!agent_pin_server(agent, entry, src, relayed))
 				return -1;
 		}
 		return agent_process_turn_allocate(agent, msg, entry);
@@ -1500,7 +1506,7 @@ int agent_dispatch_stun(juice_agent_t *agent, void *buf, size_t size, stun_messa
 			return -1;
 		}
 		if (entry->destination_hostname && (!entry->record.len ||
-		    !agent_transport_pin_server(agent, entry, src, relayed)))
+		    !agent_pin_server(agent, entry, src, relayed)))
 			return -1;
 		return agent_process_turn_create_permission(agent, msg, entry);
 
@@ -1510,7 +1516,7 @@ int agent_dispatch_stun(juice_agent_t *agent, void *buf, size_t size, stun_messa
 			return -1;
 		}
 		if (entry->destination_hostname && (!entry->record.len ||
-		    !agent_transport_pin_server(agent, entry, src, relayed)))
+		    !agent_pin_server(agent, entry, src, relayed)))
 			return -1;
 		return agent_process_turn_channel_bind(agent, msg, entry);
 
@@ -1662,7 +1668,7 @@ int agent_process_stun_binding(juice_agent_t *agent, const stun_message_t *msg,
 			}
 
 			if (entry->destination_hostname && !entry->record.len &&
-			    !agent_transport_pin_candidate(agent, entry, src))
+			    !agent_pin_candidate(agent, entry, src))
 				return -1;
 
 			if (pair->state != ICE_CANDIDATE_PAIR_STATE_SUCCEEDED) {
@@ -2926,4 +2932,47 @@ void agent_translate_host_candidate_entry(juice_agent_t *agent, agent_stun_entry
 #else
 	(void)agent;
 #endif
+}
+
+static bool agent_pin_server(juice_agent_t *agent, agent_stun_entry_t *entry,
+                             const addr_record_t *src, const addr_record_t *relayed) {
+	if (!entry->destination_hostname)
+		return true;
+	if (relayed || !src->len || src->socktype != SOCK_DGRAM)
+		return false;
+	if (entry->record.len)
+		return addr_record_is_equal(&entry->record, src, true);
+	if (entry->state != AGENT_STUN_ENTRY_STATE_PENDING ||
+	    addr_get_port((const struct sockaddr *)&src->addr) != entry->destination_port)
+		return false;
+	if (entry->type == AGENT_STUN_ENTRY_TYPE_RELAY) {
+		for (int i = 0; i < agent->entries_count; ++i) {
+			agent_stun_entry_t *other = agent->entries + i;
+			if (other != entry && other->type == AGENT_STUN_ENTRY_TYPE_RELAY &&
+			    other->record.len && addr_record_is_equal(&other->record, src, true)) {
+				entry->state = AGENT_STUN_ENTRY_STATE_FAILED;
+				entry->next_transmission = 0;
+				agent_update_gathering_done(agent);
+				return false;
+			}
+		}
+	}
+	entry->record = *src;
+	return true;
+}
+
+static bool agent_pin_candidate(juice_agent_t *agent, agent_stun_entry_t *entry,
+                                const addr_record_t *src) {
+	ice_candidate_pair_t *pair = entry->pair;
+	if (!src->len || src->socktype != SOCK_DGRAM) {
+		entry->state = AGENT_STUN_ENTRY_STATE_FAILED;
+		entry->next_transmission = 0;
+		pair->state = ICE_CANDIDATE_PAIR_STATE_FAILED;
+		return false;
+	}
+	entry->record = *src;
+	pair->remote->resolved = *src;
+	ice_update_candidate_pair(pair, agent->mode == AGENT_MODE_CONTROLLING);
+	agent_update_ordered_pairs(agent);
+	return true;
 }

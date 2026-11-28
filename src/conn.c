@@ -27,10 +27,10 @@ static conn_mode_entry_t mode_entries[MODE_ENTRIES_SIZE] = {
      conn_poll_tcp_connect, conn_poll_get_addrs,
      NULL, NULL, NULL, MUTEX_INITIALIZER, NULL},
     {conn_mux_registry_init, conn_mux_registry_cleanup, conn_mux_init, conn_mux_cleanup,
-     conn_mux_lock, conn_mux_unlock, conn_mux_interrupt, conn_mux_send, NULL, NULL, conn_mux_get_addrs,
+     conn_mux_lock, conn_mux_unlock, conn_mux_interrupt, conn_mux_send, conn_mux_send_domain, NULL, conn_mux_get_addrs,
      conn_mux_listen, conn_mux_get_registry, conn_mux_can_release_registry, MUTEX_INITIALIZER, NULL},
     {NULL, NULL, conn_thread_init, conn_thread_cleanup,
-     conn_thread_lock, conn_thread_unlock, conn_thread_interrupt, conn_thread_send, NULL, NULL, conn_thread_get_addrs,
+     conn_thread_lock, conn_thread_unlock, conn_thread_interrupt, conn_thread_send, conn_thread_send_domain, NULL, conn_thread_get_addrs,
      NULL, NULL, NULL, MUTEX_INITIALIZER, NULL}
 };
 
@@ -265,8 +265,7 @@ int conn_set_proxy(juice_agent_t *agent, const juice_socks5_proxy_t *config) {
 	    agent->candidate_pairs_count || *agent->remote.ice_ufrag)
 		return JUICE_ERR_FAILED;
 
-	if (agent->config.concurrency_mode != JUICE_CONCURRENCY_MODE_POLL)
-		return JUICE_ERR_INVALID;
+	// MUX supports SOCKS5 UDP through a per-agent socket while retaining its shared socket for direct agents.
 
 	if (!config->host || !*config->host || strlen(config->host) > 255 || !config->port ||
 	    !!config->username != !!config->password ||

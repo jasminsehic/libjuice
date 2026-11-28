@@ -7,6 +7,7 @@
  */
 
 #include "conn_thread.h"
+#include "agent_transport.h"
 #include "agent.h"
 #include "log.h"
 #include "socket.h"
@@ -17,6 +18,26 @@
 #include <string.h>
 
 #define BUFFER_SIZE 4096
+
+static short poll_events_from_transport(unsigned int events) {
+	short result = 0;
+	if (events & TRANSPORT_EVENT_READ)
+		result |= POLLIN;
+	if (events & TRANSPORT_EVENT_WRITE)
+		result |= POLLOUT;
+	return result;
+}
+
+static unsigned int transport_events_from_poll(short events) {
+	unsigned int result = 0;
+	if (events & (POLLIN | POLLPRI))
+		result |= TRANSPORT_EVENT_READ;
+	if (events & POLLOUT)
+		result |= TRANSPORT_EVENT_WRITE;
+	if (events & (POLLERR | POLLHUP | POLLNVAL))
+		result |= TRANSPORT_EVENT_ERROR;
+	return result;
+}
 
 typedef struct conn_impl {
 	thread_t thread;
@@ -40,7 +61,7 @@ static thread_return_t THREAD_CALL conn_thread_entry(void *arg) {
 	return (thread_return_t)0;
 }
 
-int conn_thread_prepare(juice_agent_t *agent, struct pollfd *pfd, timestamp_t *next_timestamp) {
+int conn_thread_prepare(juice_agent_t *agent, struct pollfd *pfds, timestamp_t *next_timestamp) {
 	conn_impl_t *conn_impl = agent->conn_impl;
 	mutex_lock(&conn_impl->mutex);
 	if (conn_impl->stopped) {
@@ -48,16 +69,31 @@ int conn_thread_prepare(juice_agent_t *agent, struct pollfd *pfd, timestamp_t *n
 		return 0;
 	}
 
-	pfd->fd = conn_impl->sock;
-	pfd->events = POLLIN;
+	pfds[0].fd = conn_impl->sock;
+	pfds[0].events = POLLIN;
+	pfds[0].revents = 0;
 
+	int count = 1;
 	*next_timestamp = conn_impl->next_timestamp;
+	if (agent_transport_enabled(agent)) {
+		transport_event_t event;
+		int event_count = agent_transport_event_prepare(agent, &event);
+		if (event_count > 0) {
+			pfds[count].fd = event.socket;
+			pfds[count].events = poll_events_from_transport(event.interests);
+			pfds[count].revents = 0;
+			count += event_count;
+		}
+		timestamp_t deadline = agent_transport_ready(agent) == 0 ? agent_transport_deadline(agent) : 0;
+		if (deadline && *next_timestamp > deadline)
+			*next_timestamp = deadline;
+	}
 
 	mutex_unlock(&conn_impl->mutex);
-	return 1;
+	return count;
 }
 
-int conn_thread_process(juice_agent_t *agent, struct pollfd *pfd) {
+int conn_thread_process(juice_agent_t *agent, struct pollfd *pfds) {
 	conn_impl_t *conn_impl = agent->conn_impl;
 	mutex_lock(&conn_impl->mutex);
 	if (conn_impl->stopped) {
@@ -65,24 +101,63 @@ int conn_thread_process(juice_agent_t *agent, struct pollfd *pfd) {
 		return -1;
 	}
 
-	if (pfd->revents & POLLNVAL || pfd->revents & POLLERR) {
+	if (pfds[0].revents & POLLNVAL || pfds[0].revents & POLLERR ||
+	    (agent_transport_enabled(agent) && pfds[1].revents & (POLLNVAL | POLLERR | POLLHUP))) {
 		JLOG_ERROR("Error when polling socket");
 		agent_conn_fail(agent);
 		mutex_unlock(&conn_impl->mutex);
 		return -1;
 	}
 
-	if (pfd->revents & POLLIN) {
+	if (agent_transport_enabled(agent)) {
+		transport_event_t event = {pfds[1].fd, 0, transport_events_from_poll(pfds[1].revents)};
+		int ret = pfds[1].revents ?
+		          agent_transport_event_process(agent, conn_impl->sock, &event) : 0;
+		int open_status = agent_transport_ready(agent);
+		if (open_status < 0 || ret < 0) {
+			agent_transport_close(agent);
+			agent_conn_fail(agent);
+			mutex_unlock(&conn_impl->mutex);
+			return -1;
+		}
+		if (open_status == 0) {
+			if (pfds[0].revents & POLLIN) {
+				char buffer[BUFFER_SIZE];
+				addr_record_t src;
+				while (conn_thread_recv(conn_impl->sock, buffer, sizeof(buffer), &src) > 0) {
+				}
+			}
+			mutex_unlock(&conn_impl->mutex);
+			return 0;
+		}
+		if (ret > 0) {
+			agent_transport_close(agent);
+			agent_conn_fail(agent);
+			mutex_unlock(&conn_impl->mutex);
+			return -1;
+		}
+		if (agent->gathering_pending) {
+			agent->gathering_pending = false;
+			if (agent_finish_gathering(agent) < 0) {
+				mutex_unlock(&conn_impl->mutex);
+				return -1;
+			}
+		}
+	}
+
+	if (pfds[0].revents & POLLIN) {
 		char buffer[BUFFER_SIZE];
 		addr_record_t src;
 		int ret;
-		while ((ret = conn_thread_recv(conn_impl->sock, buffer, BUFFER_SIZE, &src)) > 0) {
+		while ((ret = agent_transport_recv(agent, conn_impl->sock, buffer, BUFFER_SIZE, &src)) > 0) {
 			if (agent_conn_recv(agent, buffer, (size_t)ret, &src) != 0) {
 				JLOG_WARN("Agent receive failed");
 				mutex_unlock(&conn_impl->mutex);
 				return -1;
 			}
 		}
+		if (ret == -SEAGAIN || ret == -SEWOULDBLOCK)
+			ret = 0;
 
 		if (ret < 0) {
 			agent_conn_fail(agent);
@@ -129,15 +204,16 @@ int conn_thread_recv(socket_t sock, char *buffer, size_t size, addr_record_t *sr
 }
 
 int conn_thread_run(juice_agent_t *agent) {
-	struct pollfd pfd[1];
+	struct pollfd pfds[2];
 	timestamp_t next_timestamp;
-	while (conn_thread_prepare(agent, pfd, &next_timestamp) > 0) {
+	int count;
+	while ((count = conn_thread_prepare(agent, pfds, &next_timestamp)) > 0) {
 		timediff_t timediff = next_timestamp - current_timestamp();
 		if (timediff < 0)
 			timediff = 0;
 
 		JLOG_VERBOSE("Entering poll for %d ms", (int)timediff);
-		int ret = poll(pfd, 1, (int)timediff);
+		int ret = poll(pfds, count, (int)timediff);
 		JLOG_VERBOSE("Leaving poll");
 		if (ret < 0) {
 			if (sockerrno == SEINTR || sockerrno == SEAGAIN) {
@@ -149,7 +225,7 @@ int conn_thread_run(juice_agent_t *agent) {
 			}
 		}
 
-		if (conn_thread_process(agent, pfd) < 0)
+		if (conn_thread_process(agent, pfds) < 0)
 			break;
 	}
 
@@ -258,7 +334,7 @@ int conn_thread_send(juice_agent_t *agent, const addr_record_t *dst, const char 
 
 	JLOG_VERBOSE("Sending datagram, size=%d", size);
 
-	int ret = udp_sendto(conn_impl->sock, data, size, dst);
+	int ret = agent_transport_send(agent, conn_impl->sock, dst, data, size);
 	if (ret < 0) {
 		ret = -sockerrno;
 		if (sockerrno == SEAGAIN || sockerrno == SEWOULDBLOCK)
@@ -273,8 +349,15 @@ int conn_thread_send(juice_agent_t *agent, const addr_record_t *dst, const char 
 	return ret;
 }
 
+int conn_thread_send_domain(juice_agent_t *agent, const char *host, uint16_t port,
+                            const char *data, size_t size, int ds) {
+	(void)ds;
+	conn_impl_t *conn_impl = agent->conn_impl;
+	return agent_transport_send_domain(agent, conn_impl->sock, host, port, data, size);
+}
+
 int conn_thread_get_addrs(juice_agent_t *agent, addr_record_t *records, size_t size) {
 	conn_impl_t *conn_impl = agent->conn_impl;
 
-	return udp_get_addrs(conn_impl->sock, records, size);
+	return agent_transport_enabled(agent) ? 0 : udp_get_addrs(conn_impl->sock, records, size);
 }

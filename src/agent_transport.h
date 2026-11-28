@@ -9,13 +9,14 @@
 #ifndef JUICE_AGENT_TRANSPORT_H
 #define JUICE_AGENT_TRANSPORT_H
 
-#include "agent.h"
+#include "addr.h"
+#include "juice.h"
 
 #include <stdbool.h>
 #include <stddef.h>
 #include "socket.h"
 #include "timestamp.h"
-#include "udp.h"
+#include "transport_event.h"
 
 typedef struct agent_transport agent_transport_t;
 
@@ -27,8 +28,8 @@ int agent_transport_open(juice_agent_t *agent);
 int agent_transport_ready(const juice_agent_t *agent);
 void agent_transport_close(juice_agent_t *agent);
 int agent_transport_get_server(juice_agent_t *agent, addr_record_t *server);
-int agent_transport_poll_prepare(juice_agent_t *agent, struct pollfd *pfd);
-int agent_transport_poll_process(juice_agent_t *agent, socket_t udp_sock, const struct pollfd *pfd);
+int agent_transport_event_prepare(juice_agent_t *agent, transport_event_t *event);
+int agent_transport_event_process(juice_agent_t *agent, socket_t udp_sock, const transport_event_t *event);
 timestamp_t agent_transport_deadline(const juice_agent_t *agent);
 int agent_transport_send(juice_agent_t *agent, socket_t udp_sock,
                          const addr_record_t *dst, const char *data, size_t size);
@@ -38,17 +39,13 @@ int agent_transport_recv(juice_agent_t *agent, socket_t udp_sock, char *buffer,
                          size_t size, addr_record_t *src);
 void *agent_transport_tcp_start(juice_agent_t *agent, const addr_record_t *dst,
                                 const char *hostname, uint16_t port, socket_t *sock);
-short agent_transport_tcp_events(const void *session);
+unsigned int agent_transport_tcp_events(const void *session);
 timestamp_t agent_transport_tcp_deadline(const void *session);
-int agent_transport_tcp_process(void *session, socket_t sock, short events);
+int agent_transport_tcp_process(void *session, socket_t sock, unsigned int events);
 void agent_transport_tcp_destroy(void *session);
 
 bool agent_transport_has_nonnumeric_server_hostnames(const juice_config_t *config);
 int agent_transport_resolve_server(juice_agent_t *agent, const char *host, const char *service,
                                addr_record_t *records, size_t count);
-bool agent_transport_pin_server(juice_agent_t *agent, agent_stun_entry_t *entry,
-                            const addr_record_t *src, const addr_record_t *relayed);
-bool agent_transport_pin_candidate(juice_agent_t *agent, agent_stun_entry_t *entry,
-                               const addr_record_t *src);
 
 #endif

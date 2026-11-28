@@ -289,12 +289,12 @@ socks5_tcp_t *socks5_tcp_start(socks5_t *proxy, const addr_record_t *dst,
 	return session;
 }
 
-short socks5_tcp_events(const socks5_tcp_t *session) {
+unsigned int socks5_tcp_events(const socks5_tcp_t *session) {
 	switch (session->phase) {
 	case SOCKS5_TCP_CONNECTING: case SOCKS5_TCP_GREETING_WRITE:
-	case SOCKS5_TCP_AUTH_WRITE: case SOCKS5_TCP_CONNECT_WRITE: return POLLOUT;
+	case SOCKS5_TCP_AUTH_WRITE: case SOCKS5_TCP_CONNECT_WRITE: return TRANSPORT_EVENT_WRITE;
 	case SOCKS5_TCP_GREETING_READ: case SOCKS5_TCP_AUTH_READ:
-	case SOCKS5_TCP_CONNECT_READ: return POLLIN;
+	case SOCKS5_TCP_CONNECT_READ: return TRANSPORT_EVENT_READ;
 	default: return 0;
 	}
 }
@@ -307,7 +307,7 @@ void socks5_tcp_destroy(socks5_tcp_t *session) {
 	free(session);
 }
 
-int socks5_tcp_process(socks5_tcp_t *session, socket_t sock, short events) {
+int socks5_tcp_process(socks5_tcp_t *session, socket_t sock, unsigned int events) {
 	socks5_t *proxy = session->proxy;
 	const addr_record_t *dst = &session->dst;
 #ifdef MSG_NOSIGNAL
@@ -318,7 +318,7 @@ int socks5_tcp_process(socks5_tcp_t *session, socket_t sock, short events) {
 	if (current_timestamp() >= session->deadline) { session->phase = SOCKS5_TCP_FAILED; return -1; }
 	for (;;) {
 		if (session->phase == SOCKS5_TCP_CONNECTING) {
-			if (!(events & POLLOUT)) return 0;
+			if (!(events & TRANSPORT_EVENT_WRITE)) return 0;
 			int err = 0; socklen_t errlen = sizeof(err);
 			if (getsockopt(sock, SOL_SOCKET, SO_ERROR, (char *)&err, &errlen) || err) {
 				session->phase = SOCKS5_TCP_FAILED; return -1;
@@ -329,7 +329,7 @@ int socks5_tcp_process(socks5_tcp_t *session, socket_t sock, short events) {
 		}
 		if (session->phase == SOCKS5_TCP_GREETING_WRITE || session->phase == SOCKS5_TCP_AUTH_WRITE ||
 		    session->phase == SOCKS5_TCP_CONNECT_WRITE) {
-			if (!(events & POLLOUT)) return 0;
+			if (!(events & TRANSPORT_EVENT_WRITE)) return 0;
 			int n = send(sock, (const char *)session->buffer + session->offset,
 			             (int)(session->length - session->offset), flags);
 			if (n < 0 && (sockerrno == SEAGAIN || sockerrno == SEWOULDBLOCK || sockerrno == SEINTR)) return 0;
@@ -342,7 +342,7 @@ int socks5_tcp_process(socks5_tcp_t *session, socket_t sock, short events) {
 		}
 		if (session->phase == SOCKS5_TCP_GREETING_READ || session->phase == SOCKS5_TCP_AUTH_READ ||
 		    session->phase == SOCKS5_TCP_CONNECT_READ) {
-			if (!(events & POLLIN)) return 0;
+			if (!(events & TRANSPORT_EVENT_READ)) return 0;
 			int n = recv(sock, (char *)session->buffer + session->offset,
 			             (int)(session->expected - session->offset), 0);
 			if (n < 0 && (sockerrno == SEAGAIN || sockerrno == SEWOULDBLOCK || sockerrno == SEINTR)) return 0;
@@ -392,43 +392,43 @@ int socks5_tcp_process(socks5_tcp_t *session, socket_t sock, short events) {
 	}
 }
 
-static short socks5_udp_events(const socks5_t *proxy) {
+static unsigned int socks5_udp_events(const socks5_t *proxy) {
 	switch (proxy->phase) {
 	case SOCKS5_UDP_CONNECTING:
 	case SOCKS5_UDP_GREETING_WRITE:
 	case SOCKS5_UDP_AUTH_WRITE:
 	case SOCKS5_UDP_ASSOCIATE_WRITE:
-		return POLLOUT;
+		return TRANSPORT_EVENT_WRITE;
 	case SOCKS5_UDP_GREETING_READ:
 	case SOCKS5_UDP_AUTH_READ:
 	case SOCKS5_UDP_ASSOCIATE_READ:
-		return POLLIN;
+		return TRANSPORT_EVENT_READ;
 	default:
 		return 0;
 	}
 }
 
-int socks5_poll_prepare(socks5_t *proxy, struct pollfd *pfd) {
-	pfd->fd = proxy->control_sock;
-	pfd->events = socks5_open_status(proxy) == 1 ? POLLIN : socks5_udp_events(proxy);
-	pfd->revents = 0;
+int socks5_event_prepare(socks5_t *proxy, transport_event_t *event) {
+	event->socket = proxy->control_sock;
+	event->interests = socks5_open_status(proxy) == 1 ? TRANSPORT_EVENT_READ : socks5_udp_events(proxy);
+	event->ready = 0;
 	return 1;
 }
 
-int socks5_poll_process(socks5_t *proxy, socket_t udp_sock, const struct pollfd *pfd) {
+int socks5_event_process(socks5_t *proxy, socket_t udp_sock, const transport_event_t *event) {
 	int status = socks5_open_status(proxy);
 	if (status < 0)
 		return -1;
 	if (status == 1)
-		return pfd->fd == proxy->control_sock && pfd->revents ? 1 : 0;
-	if (pfd->fd != proxy->control_sock)
+		return event->socket == proxy->control_sock && event->ready ? 1 : 0;
+	if (event->socket != proxy->control_sock)
 		return 0;
 	if (current_timestamp() >= proxy->deadline)
 		return socks5_udp_retry(proxy);
 
-	if (pfd->revents & (POLLERR | POLLHUP | POLLNVAL))
+	if (event->ready & TRANSPORT_EVENT_ERROR)
 		return socks5_udp_retry(proxy);
-	short events = pfd->revents;
+	unsigned int events = event->ready;
 	if (!events)
 		return 0;
 
@@ -439,7 +439,7 @@ int socks5_poll_process(socks5_t *proxy, socket_t udp_sock, const struct pollfd 
 #endif
 	for (;;) {
 		if (proxy->phase == SOCKS5_UDP_CONNECTING) {
-			if (!(events & POLLOUT))
+			if (!(events & TRANSPORT_EVENT_WRITE))
 				return 0;
 			int err = 0;
 			socklen_t errlen = sizeof(err);
@@ -454,7 +454,7 @@ int socks5_poll_process(socks5_t *proxy, socket_t udp_sock, const struct pollfd 
 		if (proxy->phase == SOCKS5_UDP_GREETING_WRITE ||
 		    proxy->phase == SOCKS5_UDP_AUTH_WRITE ||
 		    proxy->phase == SOCKS5_UDP_ASSOCIATE_WRITE) {
-			if (!(events & POLLOUT))
+			if (!(events & TRANSPORT_EVENT_WRITE))
 				return 0;
 			int n = send(proxy->control_sock, (const char *)proxy->buffer + proxy->offset,
 			             (int)(proxy->length - proxy->offset), flags);
@@ -475,7 +475,7 @@ int socks5_poll_process(socks5_t *proxy, socket_t udp_sock, const struct pollfd 
 		if (proxy->phase == SOCKS5_UDP_GREETING_READ ||
 		    proxy->phase == SOCKS5_UDP_AUTH_READ ||
 		    proxy->phase == SOCKS5_UDP_ASSOCIATE_READ) {
-			if (!(events & POLLIN))
+			if (!(events & TRANSPORT_EVENT_READ))
 				return 0;
 			int n = recv(proxy->control_sock, (char *)proxy->buffer + proxy->offset,
 			             (int)(proxy->expected - proxy->offset), 0);
@@ -527,7 +527,7 @@ int socks5_poll_process(socks5_t *proxy, socket_t udp_sock, const struct pollfd 
 		}
 		if (proxy->phase == SOCKS5_UDP_ASSOCIATE_READ) {
 			if (proxy->expected == 5 && proxy->buffer[3] == 3 && proxy->offset == 5) {
-				if (!(events & POLLIN))
+				if (!(events & TRANSPORT_EVENT_READ))
 					return 0;
 				int n = recv(proxy->control_sock, (char *)proxy->buffer + proxy->offset,
 				             (int)(proxy->expected - proxy->offset), 0);

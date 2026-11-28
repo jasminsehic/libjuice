@@ -68,6 +68,52 @@ static int test_addresses(void) {
 	return 0;
 }
 
+typedef struct reject_proxy_fixture {
+	socket_t listener;
+	atomic(bool) stop;
+} reject_proxy_fixture_t;
+
+static thread_return_t THREAD_CALL reject_proxy_run(void *arg) {
+	reject_proxy_fixture_t *fixture = arg;
+	socket_t client = INVALID_SOCKET;
+	while (!atomic_load(&fixture->stop)) {
+		struct pollfd pfd = {fixture->listener, POLLIN, 0};
+		int ready = poll(&pfd, 1, 50);
+		if (ready < 0) {
+			if (sockerrno == SEINTR || sockerrno == SEAGAIN)
+				continue;
+			break;
+		}
+		if (ready > 0 && (pfd.revents & POLLIN)) {
+			client = accept(fixture->listener, NULL, NULL);
+			break;
+		}
+	}
+	if (client == INVALID_SOCKET)
+		return (thread_return_t)0;
+
+	unsigned char greeting[3];
+	size_t offset = 0;
+	while (offset < sizeof(greeting)) {
+		int ret = recv(client, (char *)greeting + offset, (int)(sizeof(greeting) - offset), 0);
+		if (ret <= 0)
+			goto done;
+		offset += (size_t)ret;
+	}
+	const unsigned char response[] = {5, 0xff};
+	offset = 0;
+	while (offset < sizeof(response)) {
+		int ret = send(client, (const char *)response + offset, (int)(sizeof(response) - offset), 0);
+		if (ret <= 0)
+			break;
+		offset += (size_t)ret;
+	}
+
+done:
+	closesocket(client);
+	return (thread_return_t)0;
+}
+
 static int test_refused(void) {
 	juice_config_t config = {0};
 	juice_agent_t *agent = juice_create(&config);
@@ -75,15 +121,21 @@ static int test_refused(void) {
 		return -1;
 
 	socket_t refused = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	reject_proxy_fixture_t fixture = {0};
+	fixture.listener = refused;
 	struct sockaddr_in addr = {0};
 	addr.sin_family = AF_INET;
 	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	socklen_t addrlen = sizeof(addr);
+	thread_t thread;
+	bool started = false;
 	int ret = -1;
 	if (refused == INVALID_SOCKET ||
 	    bind(refused, (const struct sockaddr *)&addr, sizeof(addr)) ||
-	    getsockname(refused, (struct sockaddr *)&addr, &addrlen))
+	    getsockname(refused, (struct sockaddr *)&addr, &addrlen) ||
+	    listen(refused, 1) || thread_init(&thread, reject_proxy_run, &fixture))
 		goto done;
+	started = true;
 
 	juice_socks5_proxy_t proxy = {"127.0.0.1", ntohs(addr.sin_port), NULL, NULL, false};
 	if (juice_set_socks5_proxy(agent, &proxy) != JUICE_ERR_SUCCESS ||
@@ -104,6 +156,9 @@ static int test_refused(void) {
 	    strstr(sdp, "typ host"))
 		goto done;
 
+	atomic_store(&fixture.stop, true);
+	thread_join(thread, NULL);
+	started = false;
 	closesocket(refused);
 	refused = INVALID_SOCKET;
 	if (agent)
@@ -111,13 +166,18 @@ static int test_refused(void) {
 	agent = NULL;
 	config.concurrency_mode = JUICE_CONCURRENCY_MODE_MUX;
 	agent = juice_create(&config);
-	if (!agent || juice_set_socks5_proxy(agent, &proxy) == JUICE_ERR_SUCCESS)
+	if (!agent || juice_set_socks5_proxy(agent, &proxy) != JUICE_ERR_SUCCESS)
 		goto done;
 	ret = 0;
 
 done:
-	if (refused != INVALID_SOCKET)
+	atomic_store(&fixture.stop, true);
+	if (started)
+		thread_join(thread, NULL);
+	if (refused != INVALID_SOCKET) {
 		closesocket(refused);
+		refused = INVALID_SOCKET;
+	}
 	juice_destroy(agent);
 	return ret;
 }
@@ -309,10 +369,24 @@ static int test_tcp_domain_connect(void) {
 
 	deadline = current_timestamp() + 5000;
 	while (socks5_open_status(proxy) == 0 && current_timestamp() < deadline) {
-		struct pollfd pfd;
-		socks5_poll_prepare(proxy, &pfd);
+		transport_event_t event;
+		socks5_event_prepare(proxy, &event);
+		short interests = 0;
+		if (event.interests & TRANSPORT_EVENT_READ)
+			interests |= POLLIN;
+		if (event.interests & TRANSPORT_EVENT_WRITE)
+			interests |= POLLOUT;
+		struct pollfd pfd = {event.socket, interests, 0};
 		int ready = poll(&pfd, 1, 50);
-		if (ready < 0 || socks5_poll_process(proxy, udp_sock, &pfd) < 0)
+		if (ready < 0)
+			goto done;
+		if (pfd.revents & (POLLIN | POLLPRI))
+			event.ready |= TRANSPORT_EVENT_READ;
+		if (pfd.revents & POLLOUT)
+			event.ready |= TRANSPORT_EVENT_WRITE;
+		if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
+			event.ready |= TRANSPORT_EVENT_ERROR;
+		if (socks5_event_process(proxy, udp_sock, &event) < 0)
 			goto done;
 	}
 	if (socks5_open_status(proxy) != 1)
@@ -325,10 +399,23 @@ static int test_tcp_domain_connect(void) {
 	deadline = current_timestamp() + 5000;
 	connected = false;
 	while (current_timestamp() < deadline) {
-		struct pollfd pfd = {sock, socks5_tcp_events(session), 0};
+		unsigned int interests = socks5_tcp_events(session);
+		short poll_events = 0;
+		if (interests & TRANSPORT_EVENT_READ)
+			poll_events |= POLLIN;
+		if (interests & TRANSPORT_EVENT_WRITE)
+			poll_events |= POLLOUT;
+		struct pollfd pfd = {sock, poll_events, 0};
 		if (poll(&pfd, 1, 50) < 0)
 			goto done;
-		int state = socks5_tcp_process(session, sock, pfd.revents);
+		unsigned int ready = 0;
+		if (pfd.revents & (POLLIN | POLLPRI))
+			ready |= TRANSPORT_EVENT_READ;
+		if (pfd.revents & POLLOUT)
+			ready |= TRANSPORT_EVENT_WRITE;
+		if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
+			ready |= TRANSPORT_EVENT_ERROR;
+		int state = socks5_tcp_process(session, sock, ready);
 		if (state < 0)
 			goto done;
 		if (state > 0) {
@@ -510,6 +597,7 @@ static bool connected(juice_agent_t *agent) {
 }
 
 typedef struct test_connection_options {
+	juice_concurrency_mode_t concurrency_mode;
 	bool turn;
 	bool remote_dns;
 	bool reject_domain;
@@ -567,6 +655,7 @@ static int test_connection(const test_connection_options_t *options) {
 	                                  fixture.port};
 	juice_config_t config = {0};
 	config.bind_address = "127.0.0.1";
+	config.concurrency_mode = options->concurrency_mode;
 	config.cb_candidate = on_candidate;
 	config.cb_gathering_done = on_gathered;
 	config.cb_recv = on_recv;
@@ -579,6 +668,7 @@ static int test_connection(const test_connection_options_t *options) {
 		config.stun_server_port = fixture.port;
 	}
 	a = juice_create(&config);
+	config.concurrency_mode = options->concurrency_mode;
 	config.stun_server_host = NULL;
 	config.turn_servers = NULL;
 	config.turn_servers_count = 0;
@@ -673,15 +763,57 @@ done:
 #endif
 
 int test_socks5_udp(void) {
-	if (test_addresses() || test_refused())
+	printf("Running SOCKS5 address encoding test...\n");
+	if (test_addresses()) {
+		fprintf(stderr, "SOCKS5 address test failed\n");
 		return -1;
+	}
+	printf("Running SOCKS5 rejected proxy test...\n");
+	if (test_refused()) {
+		fprintf(stderr, "SOCKS5 refused proxy test failed\n");
+		return -1;
+	}
 #ifndef NO_SERVER
-	if (test_tcp_domain_connect() ||
-	    test_connection(&(test_connection_options_t){.turn = false}) ||
-	    test_connection(&(test_connection_options_t){.turn = true}) ||
-	    test_connection(&(test_connection_options_t){.remote_dns = true}) ||
-	    test_connection(&(test_connection_options_t){.remote_dns = true, .reject_domain = true}))
+	printf("Running SOCKS5 TCP domain CONNECT test...\n");
+	if (test_tcp_domain_connect()) {
+		fprintf(stderr, "SOCKS5 TCP domain test failed\n");
 		return -1;
+	}
+	printf("Running SOCKS5 UDP POLL test...\n");
+	if (test_connection(&(test_connection_options_t){.turn = false})) {
+		fprintf(stderr, "SOCKS5 UDP test failed\n");
+		return -1;
+	}
+	printf("Running SOCKS5 UDP THREAD test...\n");
+	if (test_connection(&(test_connection_options_t){.concurrency_mode = JUICE_CONCURRENCY_MODE_THREAD})) {
+		fprintf(stderr, "SOCKS5 thread transport test failed\n");
+		return -1;
+	}
+	printf("Running SOCKS5 UDP MUX test...\n");
+	if (test_connection(&(test_connection_options_t){.concurrency_mode = JUICE_CONCURRENCY_MODE_MUX})) {
+		fprintf(stderr, "SOCKS5 MUX transport test failed\n");
+		return -1;
+	}
+	printf("Running SOCKS5 UDP MUX remote-DNS test...\n");
+	if (test_connection(&(test_connection_options_t){.concurrency_mode = JUICE_CONCURRENCY_MODE_MUX, .remote_dns = true})) {
+		fprintf(stderr, "SOCKS5 MUX remote DNS test failed\n");
+		return -1;
+	}
+	printf("Running SOCKS5 UDP TURN test...\n");
+	if (test_connection(&(test_connection_options_t){.turn = true})) {
+		fprintf(stderr, "SOCKS5 TURN test failed\n");
+		return -1;
+	}
+	printf("Running SOCKS5 UDP remote-DNS test...\n");
+	if (test_connection(&(test_connection_options_t){.remote_dns = true})) {
+		fprintf(stderr, "SOCKS5 remote DNS test failed\n");
+		return -1;
+	}
+	printf("Running SOCKS5 UDP rejected-DNS test...\n");
+	if (test_connection(&(test_connection_options_t){.remote_dns = true, .reject_domain = true})) {
+		fprintf(stderr, "SOCKS5 rejected DNS test failed\n");
+		return -1;
+	}
 #endif
 	return 0;
 }

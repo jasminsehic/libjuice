@@ -21,6 +21,26 @@
 
 #define BUFFER_SIZE 4096
 
+static short poll_events_from_transport(unsigned int events) {
+	short result = 0;
+	if (events & TRANSPORT_EVENT_READ)
+		result |= POLLIN;
+	if (events & TRANSPORT_EVENT_WRITE)
+		result |= POLLOUT;
+	return result;
+}
+
+static unsigned int transport_events_from_poll(short events) {
+	unsigned int result = 0;
+	if (events & (POLLIN | POLLPRI))
+		result |= TRANSPORT_EVENT_READ;
+	if (events & POLLOUT)
+		result |= TRANSPORT_EVENT_WRITE;
+	if (events & (POLLERR | POLLHUP | POLLNVAL))
+		result |= TRANSPORT_EVENT_ERROR;
+	return result;
+}
+
 typedef struct registry_impl {
 	thread_t thread;
 #ifdef _WIN32
@@ -212,8 +232,17 @@ int conn_poll_prepare(conn_registry_t *registry, pfds_record_t *pfds, timestamp_
 
 		assert(i < pfds->size);
 
-		if (agent_transport_enabled(agent))
-			i += (nfds_t)agent_transport_poll_prepare(agent, pfds->pfds + i);
+		if (agent_transport_enabled(agent)) {
+			transport_event_t event;
+			int event_count = agent_transport_event_prepare(agent, &event);
+			if (event_count > 0) {
+				struct pollfd *event_pfd = pfds->pfds + i;
+				event_pfd->fd = event.socket;
+				event_pfd->events = poll_events_from_transport(event.interests);
+				event_pfd->revents = 0;
+				i += (nfds_t)event_count;
+			}
+		}
 
 		struct pollfd *udp_pfd = pfds->pfds + i;
 		udp_pfd->fd = conn_impl->udp_sock;
@@ -224,7 +253,8 @@ int conn_poll_prepare(conn_registry_t *registry, pfds_record_t *pfds, timestamp_
 			struct pollfd *tcp_pfd = pfds->pfds + i;
 			tcp_pfd->fd = conn_impl->tcp_sock;
 			if (conn_impl->tcp_state == TCP_STATE_CONNECTING) {
-				tcp_pfd->events = agent_transport_enabled(agent) ? agent_transport_tcp_events(conn_impl->transport_tcp) : POLLOUT;
+				tcp_pfd->events = agent_transport_enabled(agent) ?
+				                  poll_events_from_transport(agent_transport_tcp_events(conn_impl->transport_tcp)) : POLLOUT;
 			} else {
 				tcp_pfd->events = POLLIN;
 				if(conn_impl->tcp_ice_write_context.pending)
@@ -319,7 +349,8 @@ void conn_poll_process_tcp(juice_agent_t *agent, struct pollfd *pfd) {
 			conn_poll_change_tcp_fail(agent);
 			return;
 		}
-		int ret = agent_transport_tcp_process(conn_impl->transport_tcp, conn_impl->tcp_sock, pfd->revents);
+		int ret = agent_transport_tcp_process(conn_impl->transport_tcp, conn_impl->tcp_sock,
+		                                     transport_events_from_poll(pfd->revents));
 		if (ret < 0) {
 			JLOG_DEBUG("SOCKS5 TCP CONNECT failed");
 			conn_poll_change_tcp_fail(agent);
@@ -500,7 +531,8 @@ int conn_poll_process(conn_registry_t *registry, pfds_record_t *pfds) {
 
 		if (agent_transport_enabled(agent)) {
 			struct pollfd *proxy_pfd = pfds->pfds + i++;
-			int ret = agent_transport_poll_process(agent, conn_impl->udp_sock, proxy_pfd);
+			transport_event_t event = {proxy_pfd->fd, 0, transport_events_from_poll(proxy_pfd->revents)};
+			int ret = agent_transport_event_process(agent, conn_impl->udp_sock, &event);
 			int open_status = agent_transport_ready(agent);
 			if (open_status < 0 || ret < 0) {
 				JLOG_WARN("SOCKS5 UDP association failed");
