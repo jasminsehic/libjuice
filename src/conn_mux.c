@@ -7,6 +7,7 @@
  */
 
 #include "conn_mux.h"
+#include "agent_transport.h"
 #include "agent.h"
 #include "log.h"
 #include "socket.h"
@@ -48,6 +49,9 @@ typedef struct registry_impl {
 
 typedef struct conn_impl {
 	conn_registry_t *registry;
+	socket_t udp_sock;
+	int transport_index;
+	int udp_index;
 	timestamp_t next_timestamp;
 	bool finished;
 } conn_impl_t;
@@ -304,30 +308,70 @@ void conn_mux_registry_cleanup(conn_registry_t *registry) {
 	registry->impl = NULL;
 }
 
-int conn_mux_prepare(conn_registry_t *registry, struct pollfd *pfd, timestamp_t *next_timestamp) {
-	timestamp_t now = current_timestamp();
-	*next_timestamp = now + 60000;
+static short poll_events_from_transport(unsigned int events) {
+	short result = 0;
+	if (events & TRANSPORT_EVENT_READ) result |= POLLIN;
+	if (events & TRANSPORT_EVENT_WRITE) result |= POLLOUT;
+	return result;
+}
 
+static unsigned int transport_events_from_poll(short events) {
+	unsigned int result = 0;
+	if (events & (POLLIN | POLLPRI)) result |= TRANSPORT_EVENT_READ;
+	if (events & POLLOUT) result |= TRANSPORT_EVENT_WRITE;
+	if (events & (POLLERR | POLLHUP | POLLNVAL)) result |= TRANSPORT_EVENT_ERROR;
+	return result;
+}
+
+int conn_mux_prepare(conn_registry_t *registry, struct pollfd **out_pfds,
+                     timestamp_t *next_timestamp) {
+	*next_timestamp = current_timestamp() + 60000;
 	mutex_lock(&registry->mutex);
-	registry_impl_t *registry_impl = registry->impl;
-	pfd->fd = registry_impl->sock;
-	pfd->events = POLLIN;
-
+	size_t capacity = 1;
 	for (int i = 0; i < registry->agents_size; ++i) {
 		juice_agent_t *agent = registry->agents[i];
-		if (is_ready(agent)) {
-			conn_impl_t *conn_impl = agent->conn_impl;
-			if (*next_timestamp > conn_impl->next_timestamp)
-				*next_timestamp = conn_impl->next_timestamp;
+		if (!is_ready(agent)) continue;
+		conn_impl_t *conn_impl = agent->conn_impl;
+		conn_impl->transport_index = -1;
+		conn_impl->udp_index = -1;
+		if (agent_transport_enabled(agent)) capacity += 2;
+		if (*next_timestamp > conn_impl->next_timestamp)
+			*next_timestamp = conn_impl->next_timestamp;
+		if (agent_transport_enabled(agent) && agent_transport_ready(agent) == 0) {
+			timestamp_t deadline = agent_transport_deadline(agent);
+			if (*next_timestamp > deadline) *next_timestamp = deadline;
 		}
 	}
-
-	int count = registry->agents_count;
+	struct pollfd *pfds = realloc(*out_pfds, capacity * sizeof(struct pollfd));
+	if (!pfds) {
+		JLOG_FATAL("Memory allocation for mux poll descriptors failed");
+		mutex_unlock(&registry->mutex);
+		return -1;
+	}
+	*out_pfds = pfds;
+	memset(pfds, 0, capacity * sizeof(struct pollfd));
 	registry_impl_t *impl = registry->impl;
-	if (impl->cb_mux_incoming)
-		++count;
+	pfds[0].fd = impl->sock;
+	pfds[0].events = POLLIN;
+	nfds_t index = 1;
+	for (int i = 0; i < registry->agents_size; ++i) {
+		juice_agent_t *agent = registry->agents[i];
+		if (!is_ready(agent) || !agent_transport_enabled(agent)) continue;
+		conn_impl_t *conn_impl = agent->conn_impl;
+		transport_event_t event;
+		if (agent_transport_event_prepare(agent, &event) > 0) {
+			conn_impl->transport_index = (int)index;
+			pfds[index].fd = event.socket;
+			pfds[index].events = poll_events_from_transport(event.interests);
+			++index;
+		}
+		conn_impl->udp_index = (int)index;
+		pfds[index].fd = conn_impl->udp_sock;
+		pfds[index].events = POLLIN;
+		++index;
+	}
 	mutex_unlock(&registry->mutex);
-	return count;
+	return (int)index;
 }
 
 static juice_agent_t *lookup_agent(conn_registry_t *registry, char *buf, size_t len,
@@ -419,48 +463,31 @@ static juice_agent_t *lookup_agent(conn_registry_t *registry, char *buf, size_t 
 	return NULL;
 }
 
-int conn_mux_process(conn_registry_t *registry, struct pollfd *pfd) {
+int conn_mux_process(conn_registry_t *registry, struct pollfd *pfds) {
 	mutex_lock(&registry->mutex);
-
-	if (pfd->revents & POLLNVAL || pfd->revents & POLLERR) {
-		JLOG_ERROR("Error when polling socket");
+	if (pfds[0].revents & (POLLNVAL | POLLERR)) {
+		JLOG_ERROR("Error when polling shared mux socket");
 		conn_mux_fail(registry);
 		mutex_unlock(&registry->mutex);
 		return -1;
 	}
-
-	if (pfd->revents & POLLIN) {
-		char buffer[BUFFER_SIZE];
-		addr_record_t src;
-		int left = 1000; // limit to ensure update is run and new agents are processed
-		int ret;
+	char buffer[BUFFER_SIZE];
+	addr_record_t src;
+	if (pfds[0].revents & POLLIN) {
+		int left = 1000, ret = 0;
 		while (left--) {
-			if ((ret = conn_mux_recv(registry, buffer, BUFFER_SIZE, &src)) <= 0) {
-				break;
-			}
-
-			if (JLOG_DEBUG_ENABLED) {
-				char src_str[ADDR_MAX_STRING_LEN];
-				addr_record_to_string(&src, src_str, ADDR_MAX_STRING_LEN);
-				JLOG_DEBUG("Demultiplexing incoming datagram from %s", src_str);
-			}
-
+			ret = conn_mux_recv(registry, buffer, BUFFER_SIZE, &src);
+			if (ret <= 0) break;
 			juice_agent_t *agent = lookup_agent(registry, buffer, (size_t)ret, &src);
-			if (!agent || !is_ready(agent)) {
-				JLOG_DEBUG("Agent not found for incoming datagram, dropping");
-				continue;
-			}
-
+			if (!agent || !is_ready(agent)) continue;
 			conn_impl_t *conn_impl = agent->conn_impl;
 			if (agent_conn_recv(agent, buffer, (size_t)ret, &src) != 0) {
 				JLOG_WARN("Agent receive failed");
 				conn_impl->finished = true;
 				continue;
 			}
-
 			conn_impl->next_timestamp = current_timestamp();
 		}
-
 		if (ret < 0) {
 			conn_mux_fail(registry);
 			mutex_unlock(&registry->mutex);
@@ -470,18 +497,72 @@ int conn_mux_process(conn_registry_t *registry, struct pollfd *pfd) {
 
 	for (int i = 0; i < registry->agents_size; ++i) {
 		juice_agent_t *agent = registry->agents[i];
-		if (is_ready(agent)) {
-			conn_impl_t *conn_impl = agent->conn_impl;
-			if (conn_impl->next_timestamp <= current_timestamp()) {
-				if (agent_conn_update(agent, &conn_impl->next_timestamp) != 0) {
-					JLOG_WARN("Agent update failed");
+		if (!is_ready(agent)) continue;
+		conn_impl_t *conn_impl = agent->conn_impl;
+		if (agent_transport_enabled(agent)) {
+			if (conn_impl->transport_index >= 0) {
+				struct pollfd *pfd = pfds + conn_impl->transport_index;
+				if (pfd->revents) {
+					transport_event_t event = {pfd->fd, 0, transport_events_from_poll(pfd->revents)};
+					if (agent_transport_event_process(agent, conn_impl->udp_sock, &event) < 0) {
+						JLOG_WARN("Transport event processing failed");
+						conn_impl->finished = true;
+						agent_conn_fail(agent);
+						continue;
+					}
+				}
+			}
+			if (agent_transport_ready(agent) < 0) {
+				conn_impl->finished = true;
+				agent_conn_fail(agent);
+				continue;
+			}
+			if (agent_transport_ready(agent) == 1 && agent->gathering_pending) {
+				agent->gathering_pending = false;
+				if (agent_finish_gathering(agent) < 0) {
 					conn_impl->finished = true;
+					agent_conn_fail(agent);
 					continue;
 				}
 			}
+			if (conn_impl->udp_index >= 0 &&
+			    (pfds[conn_impl->udp_index].revents & (POLLERR | POLLNVAL))) {
+				JLOG_WARN("Transport UDP socket error");
+				conn_impl->finished = true;
+				agent_conn_fail(agent);
+				continue;
+			}
+			if (conn_impl->udp_index >= 0 && (pfds[conn_impl->udp_index].revents & POLLIN)) {
+				int left = 1000, ret = 0;
+				while (left--) {
+					ret = agent_transport_recv(agent, conn_impl->udp_sock, buffer, BUFFER_SIZE, &src);
+					if (ret == 0) continue;
+					if (ret <= 0) break;
+					if (agent_conn_recv(agent, buffer, (size_t)ret, &src) != 0) {
+						conn_impl->finished = true;
+						break;
+					}
+				}
+				if (conn_impl->finished) {
+					agent_conn_fail(agent);
+					continue;
+				}
+				if (ret < 0 && ret != -SEAGAIN && ret != -SEWOULDBLOCK) {
+					JLOG_WARN("Transport UDP receive failed");
+					conn_impl->finished = true;
+					agent_conn_fail(agent);
+					continue;
+				}
+				conn_impl->next_timestamp = current_timestamp();
+			}
+		}
+		if (conn_impl->next_timestamp <= current_timestamp()) {
+			if (agent_conn_update(agent, &conn_impl->next_timestamp) != 0) {
+				JLOG_WARN("Agent update failed");
+				conn_impl->finished = true;
+			}
 		}
 	}
-
 	mutex_unlock(&registry->mutex);
 	return 0;
 }
@@ -519,44 +600,46 @@ void conn_mux_fail(conn_registry_t *registry) {
 }
 
 int conn_mux_run(conn_registry_t *registry) {
-	struct pollfd pfd[1];
+	struct pollfd *pfds = NULL;
 	timestamp_t next_timestamp;
-	while (conn_mux_prepare(registry, pfd, &next_timestamp) > 0) {
+	int count;
+	while ((count = conn_mux_prepare(registry, &pfds, &next_timestamp)) > 0) {
 		timediff_t timediff = next_timestamp - current_timestamp();
-		if (timediff < 0)
-			timediff = 0;
-
-		JLOG_VERBOSE("Entering poll for %d ms", (int)timediff);
-		int ret = poll(pfd, 1, (int)timediff);
-		JLOG_VERBOSE("Leaving poll");
+		if (timediff < 0) timediff = 0;
+		int ret = poll(pfds, (nfds_t)count, (int)timediff);
 		if (ret < 0) {
-			if (sockerrno == SEINTR || sockerrno == SEAGAIN) {
-				JLOG_VERBOSE("poll interrupted");
-				continue;
-			} else {
-				JLOG_FATAL("poll failed, errno=%d", sockerrno);
-				break;
-			}
-		}
-
-		if (conn_mux_process(registry, pfd) < 0)
+			if (sockerrno == SEINTR || sockerrno == SEAGAIN) continue;
+			JLOG_FATAL("poll failed, errno=%d", sockerrno);
 			break;
+		}
+		if (conn_mux_process(registry, pfds) < 0) break;
 	}
-
+	free(pfds);
 	JLOG_DEBUG("Leaving connections thread");
 	return 0;
 }
 
 int conn_mux_init(juice_agent_t *agent, conn_registry_t *registry, udp_socket_config_t *config) {
-	(void)config; // ignored, only the config from the first connection is used
-
 	conn_impl_t *conn_impl = calloc(1, sizeof(conn_impl_t));
 	if (!conn_impl) {
 		JLOG_FATAL("Memory allocation failed for connection impl");
 		return -1;
 	}
-
 	conn_impl->registry = registry;
+	conn_impl->udp_sock = INVALID_SOCKET;
+	conn_impl->transport_index = -1;
+	conn_impl->udp_index = -1;
+	conn_impl->next_timestamp = current_timestamp();
+	if (agent_transport_enabled(agent)) {
+		udp_socket_config_t transport_config = *config;
+		transport_config.port_begin = 0;
+		transport_config.port_end = 0;
+		conn_impl->udp_sock = udp_create_socket(&transport_config);
+		if (conn_impl->udp_sock == INVALID_SOCKET) {
+			free(conn_impl);
+			return -1;
+		}
+	}
 	agent->conn_impl = conn_impl;
 	return 0;
 }
@@ -571,8 +654,9 @@ void conn_mux_cleanup(juice_agent_t *agent) {
 	mutex_unlock(&registry->mutex);
 
 	conn_mux_interrupt(agent);
-
-	free(agent->conn_impl);
+	if (conn_impl->udp_sock != INVALID_SOCKET)
+		closesocket(conn_impl->udp_sock);
+	free(conn_impl);
 	agent->conn_impl = NULL;
 }
 
@@ -633,15 +717,21 @@ int conn_mux_send(juice_agent_t *agent, const addr_record_t *dst, const char *da
 
 	JLOG_VERBOSE("Sending datagram, size=%d", size);
 
-	int ret = udp_sendto(registry_impl->sock, data, size, dst);
+	socket_t sock = conn_impl->udp_sock != INVALID_SOCKET ? conn_impl->udp_sock : registry_impl->sock;
+	int ret;
+	if (agent_transport_enabled(agent)) {
+		ret = agent_transport_send(agent, sock, dst, data, size);
+	} else {
+		ret = udp_sendto(sock, data, size, dst);
+		if (ret < 0) ret = -sockerrno;
+	}
 	if (ret < 0) {
-		ret = -sockerrno;
-		if (sockerrno == SEAGAIN || sockerrno == SEWOULDBLOCK)
+		if (ret == -SEAGAIN || ret == -SEWOULDBLOCK)
 			JLOG_INFO("Send failed, buffer is full");
-		else if (sockerrno == SEMSGSIZE)
+		else if (ret == -SEMSGSIZE)
 			JLOG_WARN("Send failed, datagram is too large");
 		else
-			JLOG_WARN("Send failed, errno=%d", sockerrno);
+			JLOG_WARN("Send failed, errno=%d", -ret);
 	}
 
 	mutex_unlock(&registry_impl->send_mutex);
@@ -652,6 +742,8 @@ int conn_mux_get_addrs(juice_agent_t *agent, addr_record_t *records, size_t size
 	conn_impl_t *conn_impl = agent->conn_impl;
 	registry_impl_t *registry_impl = conn_impl->registry->impl;
 
+	if (agent_transport_enabled(agent))
+		return 0;
 	return udp_get_addrs(registry_impl->sock, records, size);
 }
 
