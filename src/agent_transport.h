@@ -16,7 +16,6 @@
 #include <stddef.h>
 #include "socket.h"
 #include "timestamp.h"
-#include "udp.h"
 #include "transport_event.h"
 
 typedef struct agent_transport agent_transport_t;
