@@ -17,6 +17,8 @@
 #include "timestamp.h"
 #include "udp.h"
 
+typedef struct agent_transport agent_transport_t;
+
 int agent_transport_set_proxy(juice_agent_t *agent, const juice_socks5_proxy_t *config);
 void agent_transport_destroy(juice_agent_t *agent);
 bool agent_transport_enabled(const juice_agent_t *agent);

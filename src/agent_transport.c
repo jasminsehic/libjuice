@@ -30,8 +30,12 @@ typedef struct agent_transport_ops {
 	int (*send_domain)(void *impl, const char *host, uint16_t port,
 	                   const char *data, size_t size);
 	int (*recv)(void *impl, char *buffer, size_t size, addr_record_t *src);
-	socks5_tcp_t *(*tcp_start)(void *impl, const addr_record_t *dst,
-	                            const char *hostname, uint16_t port, socket_t *sock);
+	void *(*tcp_start)(void *impl, const addr_record_t *dst, const char *hostname,
+	                   uint16_t port, socket_t *sock);
+	short (*tcp_events)(const void *session);
+	timestamp_t (*tcp_deadline)(const void *session);
+	int (*tcp_process)(void *session, socket_t sock, short events);
+	void (*tcp_destroy)(void *session);
 } agent_transport_ops_t;
 
 struct agent_transport {
@@ -40,7 +44,8 @@ struct agent_transport {
 };
 
 typedef struct agent_transport_tcp {
-	socks5_tcp_t *impl;
+	const agent_transport_ops_t *ops;
+	void *impl;
 } agent_transport_tcp_t;
 
 static void socks5_transport_destroy(void *impl) {
@@ -97,10 +102,25 @@ static int socks5_transport_recv(void *impl, char *buffer, size_t size, addr_rec
 	return socks5_recv((socks5_t *)impl, buffer, size, src);
 }
 
-static socks5_tcp_t *socks5_transport_tcp_start(void *impl, const addr_record_t *dst,
-                                                const char *hostname, uint16_t port,
-                                                socket_t *sock) {
+static void *socks5_transport_tcp_start(void *impl, const addr_record_t *dst,
+                                        const char *hostname, uint16_t port, socket_t *sock) {
 	return socks5_tcp_start((socks5_t *)impl, dst, hostname, port, sock);
+}
+
+static short socks5_transport_tcp_events(const void *session) {
+	return socks5_tcp_events((const socks5_tcp_t *)session);
+}
+
+static timestamp_t socks5_transport_tcp_deadline(const void *session) {
+	return socks5_tcp_deadline((const socks5_tcp_t *)session);
+}
+
+static int socks5_transport_tcp_process(void *session, socket_t sock, short events) {
+	return socks5_tcp_process((socks5_tcp_t *)session, sock, events);
+}
+
+static void socks5_transport_tcp_destroy(void *session) {
+	socks5_tcp_destroy((socks5_tcp_t *)session);
 }
 
 static const agent_transport_ops_t socks5_transport_ops = {
@@ -117,7 +137,11 @@ static const agent_transport_ops_t socks5_transport_ops = {
 	socks5_transport_send,
 	socks5_transport_send_domain,
 	socks5_transport_recv,
-	socks5_transport_tcp_start
+	socks5_transport_tcp_start,
+	socks5_transport_tcp_events,
+	socks5_transport_tcp_deadline,
+	socks5_transport_tcp_process,
+	socks5_transport_tcp_destroy
 };
 
 int agent_transport_set_proxy(juice_agent_t *agent, const juice_socks5_proxy_t *config) {
@@ -239,41 +263,42 @@ void *agent_transport_tcp_start(juice_agent_t *agent, const addr_record_t *dst,
 		return NULL;
 	}
 
-	socks5_tcp_t *session = transport->ops->tcp_start(transport->impl, dst, hostname, port, sock);
+	void *session = transport->ops->tcp_start(transport->impl, dst, hostname, port, sock);
 	if (!session)
 		return NULL;
 
 	agent_transport_tcp_t *tcp = malloc(sizeof(agent_transport_tcp_t));
 	if (!tcp) {
-		socks5_tcp_destroy(session);
+		transport->ops->tcp_destroy(session);
 		closesocket(*sock);
 		*sock = INVALID_SOCKET;
 		return NULL;
 	}
+	tcp->ops = transport->ops;
 	tcp->impl = session;
 	return tcp;
 }
 
 short agent_transport_tcp_events(const void *session) {
 	const agent_transport_tcp_t *tcp = session;
-	return tcp ? socks5_tcp_events(tcp->impl) : POLLOUT;
+	return tcp ? tcp->ops->tcp_events(tcp->impl) : POLLOUT;
 }
 
 timestamp_t agent_transport_tcp_deadline(const void *session) {
 	const agent_transport_tcp_t *tcp = session;
-	return tcp ? socks5_tcp_deadline(tcp->impl) : 0;
+	return tcp ? tcp->ops->tcp_deadline(tcp->impl) : 0;
 }
 
 int agent_transport_tcp_process(void *session, socket_t sock, short events) {
 	agent_transport_tcp_t *tcp = session;
-	return tcp ? socks5_tcp_process(tcp->impl, sock, events) : -1;
+	return tcp ? tcp->ops->tcp_process(tcp->impl, sock, events) : -1;
 }
 
 void agent_transport_tcp_destroy(void *session) {
 	agent_transport_tcp_t *tcp = session;
 	if (!tcp)
 		return;
-	socks5_tcp_destroy(tcp->impl);
+	tcp->ops->tcp_destroy(tcp->impl);
 	free(tcp);
 }
 
