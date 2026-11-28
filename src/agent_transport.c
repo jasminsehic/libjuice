@@ -26,7 +26,7 @@ bool agent_transport_has_nonnumeric_server_hostnames(const juice_config_t *confi
 
 int agent_transport_resolve_server(juice_agent_t *agent, const char *host, const char *service,
                                addr_record_t *records, size_t count) {
-	if (conn_proxy_hostnames(agent) && !addr_is_numeric_hostname(host)) {
+	if (conn_transport_resolve_hostnames(agent) && !addr_is_numeric_hostname(host)) {
 		if (!*host || strlen(host) > 255)
 			return -1;
 		memset(records, 0, sizeof(*records));
