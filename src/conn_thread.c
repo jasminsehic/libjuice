@@ -93,6 +93,12 @@ int conn_thread_process(juice_agent_t *agent, struct pollfd *pfds) {
 			return -1;
 		}
 		if (open_status == 0) {
+			if (pfds[0].revents & POLLIN) {
+				char buffer[BUFFER_SIZE];
+				addr_record_t src;
+				while (conn_thread_recv(conn_impl->sock, buffer, sizeof(buffer), &src) > 0) {
+				}
+			}
 			mutex_unlock(&conn_impl->mutex);
 			return 0;
 		}
