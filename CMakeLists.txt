@@ -38,7 +38,7 @@ endif()
 set(LIBJUICE_SOURCES
 	${CMAKE_CURRENT_SOURCE_DIR}/src/addr.c
 	${CMAKE_CURRENT_SOURCE_DIR}/src/agent.c
-	${CMAKE_CURRENT_SOURCE_DIR}/src/agent_proxy.c
+	${CMAKE_CURRENT_SOURCE_DIR}/src/agent_transport.c
 	${CMAKE_CURRENT_SOURCE_DIR}/src/crc32.c
 	${CMAKE_CURRENT_SOURCE_DIR}/src/const_time.c
 	${CMAKE_CURRENT_SOURCE_DIR}/src/conn.c
