@@ -82,12 +82,32 @@ int conn_thread_process(juice_agent_t *agent, struct pollfd *pfds) {
 		return -1;
 	}
 
-	if (agent_transport_enabled(agent) && pfds[1].revents) {
-		if (agent_transport_poll_process(agent, conn_impl->sock, pfds + 1) < 0 ||
-		    agent_transport_ready(agent) < 0) {
+	if (agent_transport_enabled(agent)) {
+		int ret = pfds[1].revents ?
+		          agent_transport_poll_process(agent, conn_impl->sock, pfds + 1) : 0;
+		int open_status = agent_transport_ready(agent);
+		if (open_status < 0 || ret < 0) {
+			agent_transport_close(agent);
 			agent_conn_fail(agent);
 			mutex_unlock(&conn_impl->mutex);
 			return -1;
+		}
+		if (open_status == 0) {
+			mutex_unlock(&conn_impl->mutex);
+			return 0;
+		}
+		if (ret > 0) {
+			agent_transport_close(agent);
+			agent_conn_fail(agent);
+			mutex_unlock(&conn_impl->mutex);
+			return -1;
+		}
+		if (agent->gathering_pending) {
+			agent->gathering_pending = false;
+			if (agent_finish_gathering(agent) < 0) {
+				mutex_unlock(&conn_impl->mutex);
+				return -1;
+			}
 		}
 	}
 
