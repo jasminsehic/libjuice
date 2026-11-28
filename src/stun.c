@@ -321,9 +321,8 @@ int stun_write(void *buf, size_t size, const stun_message_t *msg, const char *pa
 
 			if (msg->msg_class == STUN_CLASS_REQUEST &&
 			    msg->credentials.password_algorithm != STUN_PASSWORD_ALGORITHM_UNSET) {
-				struct stun_value_password_algorithm pwa;
-				pwa.algorithm = htons(msg->credentials.password_algorithm);
-				len = stun_write_attr(pos, end - pos, STUN_ATTR_PASSWORD_ALGORITHM, &pwa,
+				uint16_t pwa[2] = {htons(msg->credentials.password_algorithm), 0};
+				len = stun_write_attr(pos, end - pos, STUN_ATTR_PASSWORD_ALGORITHM, pwa,
 				                      sizeof(pwa));
 				if (len <= 0)
 					goto overflow;
