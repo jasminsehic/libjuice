@@ -636,13 +636,13 @@ int conn_mux_run(conn_registry_t *registry) {
 }
 
 int conn_mux_init(juice_agent_t *agent, conn_registry_t *registry, udp_socket_config_t *config) {
+	registry_impl_t *registry_impl = registry->impl;
+	registry_impl->started = true;
 	conn_impl_t *conn_impl = calloc(1, sizeof(conn_impl_t));
 	if (!conn_impl) {
 		JLOG_FATAL("Memory allocation failed for connection impl");
 		return -1;
 	}
-	registry_impl_t *registry_impl = registry->impl;
-	registry_impl->started = true;
 	conn_impl->registry = registry;
 	conn_impl->udp_sock = INVALID_SOCKET;
 	conn_impl->transport_index = -1;
