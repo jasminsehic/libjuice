@@ -232,7 +232,7 @@ int conn_poll_prepare(conn_registry_t *registry, pfds_record_t *pfds, timestamp_
 
 		assert(i < pfds->size);
 
-		if (agent_transport_enabled(agent))
+		if (agent_transport_enabled(agent)) {
 			transport_event_t event;
 			int event_count = agent_transport_event_prepare(agent, &event);
 			if (event_count > 0) {
@@ -242,6 +242,7 @@ int conn_poll_prepare(conn_registry_t *registry, pfds_record_t *pfds, timestamp_
 				event_pfd->revents = 0;
 				i += (nfds_t)event_count;
 			}
+		}
 
 		struct pollfd *udp_pfd = pfds->pfds + i;
 		udp_pfd->fd = conn_impl->udp_sock;
