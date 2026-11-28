@@ -7,7 +7,7 @@
  */
 
 #include "agent_transport.h"
-#include "ice.h"
+#include "agent.h"
 #include "socks5.h"
 #include "tcp.h"
 #include "udp.h"
