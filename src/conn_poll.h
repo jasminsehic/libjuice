@@ -27,7 +27,18 @@ void conn_poll_unlock(juice_agent_t *agent);
 int conn_poll_interrupt(juice_agent_t *agent);
 int conn_poll_send(juice_agent_t *agent, const addr_record_t *dst, const char *data, size_t size,
                         int ds);
-void conn_poll_tcp_connect(juice_agent_t *agent, const addr_record_t *dst);
+int conn_poll_send_domain(juice_agent_t *agent, const char *host, uint16_t port,
+                          const char *data, size_t size, int ds);
+void conn_poll_tcp_connect(juice_agent_t *agent, const addr_record_t *dst,
+                           const char *hostname, uint16_t port);
 int conn_poll_get_addrs(juice_agent_t *agent, addr_record_t *records, size_t size);
+int conn_poll_proxy_set(juice_agent_t *agent, const juice_socks5_proxy_t *config);
+void conn_poll_proxy_destroy(juice_agent_t *agent);
+bool conn_poll_proxy_enabled(const juice_agent_t *agent);
+bool conn_poll_proxy_hostnames(const juice_agent_t *agent);
+int conn_poll_proxy_open(juice_agent_t *agent, const udp_socket_config_t *config);
+int conn_poll_proxy_ready(const juice_agent_t *agent);
+void conn_poll_proxy_close(juice_agent_t *agent);
+int conn_poll_proxy_get_server(juice_agent_t *agent, addr_record_t *server);
 
 #endif

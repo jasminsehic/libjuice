@@ -110,6 +110,8 @@ typedef struct agent_stun_entry {
 	agent_mode_t mode;
 	ice_candidate_pair_t *pair;
 	addr_record_t record;
+	const char *destination_hostname;
+	uint16_t destination_port;
 	addr_record_t relayed;
 	uint8_t transaction_id[STUN_TRANSACTION_ID_SIZE];
 	timestamp_t next_transmission;
@@ -130,6 +132,7 @@ struct juice_agent {
 	juice_state_t state;
 	agent_mode_t mode;
 	juice_ice_tcp_mode_t ice_tcp_mode;
+	void *conn_transport;
 
 	ice_description_t local;
 	ice_description_t remote;
@@ -147,6 +150,7 @@ struct juice_agent {
 	timestamp_t pac_timestamp; // Patiently Awaiting Connectivity timer
 	timestamp_t nomination_timestamp;
 	bool gathering_done;
+	bool gathering_pending;
 
 	conn_registry_t *registry;
 	int conn_index;
@@ -160,6 +164,7 @@ juice_agent_t *agent_create(const juice_config_t *config);
 void agent_destroy(juice_agent_t *agent);
 
 int agent_gather_candidates(juice_agent_t *agent);
+int agent_finish_gathering(juice_agent_t *agent);
 int agent_resolve_servers(juice_agent_t *agent);
 int agent_get_local_description(juice_agent_t *agent, char *buffer, size_t size);
 int agent_set_remote_description(juice_agent_t *agent, const char *sdp);
@@ -168,8 +173,6 @@ int agent_set_local_ice_attributes(juice_agent_t *agent, const char *ufrag, cons
 int agent_add_turn_server(juice_agent_t *agent, const juice_turn_server_t *turn_server);
 int agent_set_remote_gathering_done(juice_agent_t *agent);
 int agent_send(juice_agent_t *agent, const char *data, size_t size, int ds);
-int agent_direct_send(juice_agent_t *agent, const addr_record_t *dst, const char *data, size_t size,
-                      int ds);
 int agent_relay_send(juice_agent_t *agent, agent_stun_entry_t *entry, const addr_record_t *dst,
                      const char *data, size_t size, int ds);
 int agent_channel_send(juice_agent_t *agent, agent_stun_entry_t *entry, const addr_record_t *dst,
@@ -180,7 +183,8 @@ int agent_get_selected_candidate_pair(juice_agent_t *agent, ice_candidate_t *loc
 
 int agent_conn_recv(juice_agent_t *agent, char *buf, size_t len, const addr_record_t *src);
 int agent_conn_update(juice_agent_t *agent, timestamp_t *next_timestamp);
-int agent_conn_tcp_state(juice_agent_t *agent, const addr_record_t *dst, tcp_state_t state);
+int agent_conn_tcp_state(juice_agent_t *agent, const addr_record_t *dst,
+                          const char *hostname, uint16_t port, tcp_state_t state);
 int agent_conn_fail(juice_agent_t *agent);
 
 int agent_input(juice_agent_t *agent, char *buf, size_t len, const addr_record_t *src,
