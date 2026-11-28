@@ -132,7 +132,7 @@ struct juice_agent {
 	juice_state_t state;
 	agent_mode_t mode;
 	juice_ice_tcp_mode_t ice_tcp_mode;
-	void *conn_transport;
+	struct agent_transport *conn_transport;
 
 	ice_description_t local;
 	ice_description_t remote;
