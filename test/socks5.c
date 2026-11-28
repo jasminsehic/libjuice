@@ -143,7 +143,7 @@ static int test_refused(void) {
 	agent = NULL;
 	config.concurrency_mode = JUICE_CONCURRENCY_MODE_MUX;
 	agent = juice_create(&config);
-	if (!agent || juice_set_socks5_proxy(agent, &proxy) == JUICE_ERR_SUCCESS)
+	if (!agent || juice_set_socks5_proxy(agent, &proxy) != JUICE_ERR_SUCCESS)
 		goto done;
 	ret = 0;
 
