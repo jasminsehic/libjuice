@@ -16,6 +16,7 @@
 #include "socket.h"
 #include "timestamp.h"
 #include "udp.h"
+#include "transport_event.h"
 
 typedef struct agent_transport agent_transport_t;
 
@@ -27,8 +28,8 @@ int agent_transport_open(juice_agent_t *agent);
 int agent_transport_ready(const juice_agent_t *agent);
 void agent_transport_close(juice_agent_t *agent);
 int agent_transport_get_server(juice_agent_t *agent, addr_record_t *server);
-int agent_transport_poll_prepare(juice_agent_t *agent, struct pollfd *pfd);
-int agent_transport_poll_process(juice_agent_t *agent, socket_t udp_sock, const struct pollfd *pfd);
+int agent_transport_event_prepare(juice_agent_t *agent, transport_event_t *event);
+int agent_transport_event_process(juice_agent_t *agent, socket_t udp_sock, const transport_event_t *event);
 timestamp_t agent_transport_deadline(const juice_agent_t *agent);
 int agent_transport_send(juice_agent_t *agent, socket_t udp_sock,
                          const addr_record_t *dst, const char *data, size_t size);
