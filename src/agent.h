@@ -246,6 +246,5 @@ agent_find_entry_from_record(juice_agent_t *agent, const addr_record_t *record,
                              const addr_record_t *relayed); // relayed may be NULL
 void agent_translate_host_candidate_entry(juice_agent_t *agent, agent_stun_entry_t *entry);
 int agent_set_ice_tcp_mode(juice_agent_t *agent, juice_ice_tcp_mode_t ice_tcp_mode);
-int agent_set_socks5_proxy(juice_agent_t *agent, const juice_socks5_proxy_t *proxy);
 
 #endif
