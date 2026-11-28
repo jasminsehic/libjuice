@@ -331,5 +331,5 @@ int conn_thread_send_domain(juice_agent_t *agent, const char *host, uint16_t por
 int conn_thread_get_addrs(juice_agent_t *agent, addr_record_t *records, size_t size) {
 	conn_impl_t *conn_impl = agent->conn_impl;
 
-	return udp_get_addrs(conn_impl->sock, records, size);
+	return agent_transport_enabled(agent) ? 0 : udp_get_addrs(conn_impl->sock, records, size);
 }
