@@ -37,12 +37,6 @@ static void on_gathering_done2(juice_agent_t *agent, void *user_ptr);
 static void on_recv1(juice_agent_t *agent, const char *data, size_t size, void *user_ptr);
 static void on_recv2(juice_agent_t *agent, const char *data, size_t size, void *user_ptr);
 
-bool endswith(const char *str, const char *suffix) {
-	size_t str_len = strlen(str);
-	size_t suffix_len = strlen(suffix);
-	return str_len >= suffix_len && memcmp(str + str_len - suffix_len, suffix, suffix_len) == 0;
-}
-
 int test_mux() {
 	juice_set_log_level(JUICE_LOG_LEVEL_DEBUG);
 
