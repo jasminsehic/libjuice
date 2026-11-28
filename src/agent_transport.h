@@ -7,7 +7,7 @@
  */
 
 #ifndef JUICE_AGENT_TRANSPORT_H
-#define JUICE_AGENT_PROXY_H
+#define JUICE_AGENT_TRANSPORT_H
 
 #include "agent.h"
 
