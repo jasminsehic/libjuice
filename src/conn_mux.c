@@ -248,6 +248,7 @@ int conn_mux_registry_init(conn_registry_t *registry, udp_socket_config_t *confi
 	}
 	registry_impl->map_size = INITIAL_MAP_SIZE;
 	registry_impl->map_count = 0;
+	registry_impl->conn_mux_registries_index = -1;
 
 	registry_impl->sock = udp_create_socket(config);
 	if (registry_impl->sock == INVALID_SOCKET) {
@@ -261,21 +262,22 @@ int conn_mux_registry_init(conn_registry_t *registry, udp_socket_config_t *confi
 
 	mutex_init(&registry_impl->send_mutex, 0);
 	registry->impl = registry_impl;
+	if (conn_mux_add_registry(registry)) {
+		JLOG_FATAL("Could not add registry");
+		goto error;
+	}
 
 	JLOG_DEBUG("Starting connections thread");
 	int ret = thread_init(&registry_impl->thread, conn_mux_thread_entry, registry);
 	if (ret) {
 		JLOG_FATAL("Thread creation failed, error=%d", ret);
+		if (registry_impl->conn_mux_registries_index >= 0) {
+			conn_mux_registries[registry_impl->conn_mux_registries_index] = NULL;
+			--conn_mux_registries_count;
+			registry_impl->conn_mux_registries_index = -1;
+		}
 		goto error;
 	}
-
-	if (conn_mux_add_registry(registry)) {
-		JLOG_FATAL("Could not add registry");
-		free(registry_impl->map);
-		free(registry_impl);
-		return -1;
-	}
-
 	return 0;
 
 error:
