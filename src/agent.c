@@ -7,8 +7,7 @@
  */
 
 #include "agent.h"
-#include "agent_proxy.h"
-#include "conn_poll.h"
+#include "agent_transport.h"
 #include "ice.h"
 #include "juice.h"
 #include "log.h"
@@ -190,7 +189,7 @@ void agent_destroy(juice_agent_t *agent) {
 	}
 	free(agent->config.turn_servers);
 	free((void *)agent->config.bind_address);
-	conn_poll_proxy_destroy(agent);
+	conn_proxy_destroy(agent);
 	free(agent);
 
 #ifdef _WIN32
@@ -208,7 +207,7 @@ static thread_return_t THREAD_CALL resolver_thread_entry(void *arg) {
 
 int agent_gather_candidates(juice_agent_t *agent) {
 	JLOG_VERBOSE("Gathering candidates");
-	if (conn_poll_proxy_enabled(agent) && agent->state == JUICE_STATE_FAILED)
+	if (conn_proxy_enabled(agent) && agent->state == JUICE_STATE_FAILED)
 		return -1;
 
 	if (agent->conn_impl) {
@@ -229,7 +228,7 @@ int agent_gather_candidates(juice_agent_t *agent) {
 	socket_config.port_begin = agent->config.local_port_range_begin;
 	socket_config.port_end = agent->config.local_port_range_end;
 
-	if (conn_poll_proxy_open(agent, &socket_config) < 0) {
+	if (conn_proxy_open(agent, &socket_config) < 0) {
 		JLOG_ERROR("SOCKS5 UDP association failed");
 		agent_change_state(agent, JUICE_STATE_FAILED);
 		return -1;
@@ -237,27 +236,27 @@ int agent_gather_candidates(juice_agent_t *agent) {
 
 	if (conn_create(agent, &socket_config)) {
 		JLOG_FATAL("Connection creation for agent failed");
-		if (conn_poll_proxy_enabled(agent)) {
-			conn_poll_proxy_close(agent);
+		if (conn_proxy_enabled(agent)) {
+			conn_proxy_close(agent);
 			agent_change_state(agent, JUICE_STATE_FAILED);
 		}
 		return -1;
 	}
 
 	addr_record_t records[ICE_MAX_CANDIDATES_COUNT - 1];
-	int records_count = conn_poll_proxy_enabled(agent) ? 0 : conn_get_addrs(agent, records, ICE_MAX_CANDIDATES_COUNT - 1);
+	int records_count = conn_proxy_enabled(agent) ? 0 : conn_get_addrs(agent, records, ICE_MAX_CANDIDATES_COUNT - 1);
 	addr_record_t proxy_server;
-	bool has_proxy_server = conn_poll_proxy_get_server(agent, &proxy_server) == 0;
+	bool has_proxy_server = conn_proxy_get_server(agent, &proxy_server) == 0;
 	if (records_count < 0) {
 		JLOG_ERROR("Failed to gather local host candidates");
 		records_count = 0;
-	} else if (records_count == 0 && !conn_poll_proxy_enabled(agent)) {
+	} else if (records_count == 0 && !conn_proxy_enabled(agent)) {
 		JLOG_WARN("No local host candidates gathered");
 	} else if (records_count > ICE_MAX_CANDIDATES_COUNT - 1)
 		records_count = ICE_MAX_CANDIDATES_COUNT - 1;
 
 	conn_lock(agent);
-	if (conn_poll_proxy_enabled(agent) && agent->state == JUICE_STATE_FAILED) {
+	if (conn_proxy_enabled(agent) && agent->state == JUICE_STATE_FAILED) {
 		conn_unlock(agent);
 		return -1;
 	}
@@ -332,8 +331,8 @@ int agent_gather_candidates(juice_agent_t *agent) {
 	conn_unlock(agent);
 	conn_interrupt(agent);
 
-	if (!conn_poll_proxy_hostnames(agent) &&
-	    agent_proxy_has_nonnumeric_server_hostnames(&agent->config)) {
+	if (!conn_proxy_hostnames(agent) &&
+	    agent_transport_has_nonnumeric_server_hostnames(&agent->config)) {
 		// Resolve server hostnames in a separate thread as it may block
 		JLOG_DEBUG("Starting resolver thread for servers");
 		int ret = thread_init(&agent->resolver_thread, resolver_thread_entry, agent);
@@ -354,7 +353,7 @@ int agent_gather_candidates(juice_agent_t *agent) {
 
 int agent_resolve_servers(juice_agent_t *agent) {
 	conn_lock(agent);
-	if (conn_poll_proxy_enabled(agent) && agent->state == JUICE_STATE_FAILED) {
+	if (conn_proxy_enabled(agent) && agent->state == JUICE_STATE_FAILED) {
 		conn_unlock(agent);
 		return -1;
 	}
@@ -387,10 +386,10 @@ int agent_resolve_servers(juice_agent_t *agent) {
 
 			addr_record_t records[DEFAULT_MAX_RECORDS_COUNT];
 			int records_count =
-			    agent_proxy_resolve_server(agent, turn_server->host, service, records, DEFAULT_MAX_RECORDS_COUNT);
+			    agent_transport_resolve_server(agent, turn_server->host, service, records, DEFAULT_MAX_RECORDS_COUNT);
 
 			conn_lock(agent);
-			if (conn_poll_proxy_enabled(agent) && agent->state == JUICE_STATE_FAILED) {
+			if (conn_proxy_enabled(agent) && agent->state == JUICE_STATE_FAILED) {
 				conn_unlock(agent);
 				return -1;
 			}
@@ -485,11 +484,11 @@ int agent_resolve_servers(juice_agent_t *agent) {
 
 		addr_record_t records[MAX_STUN_SERVER_RECORDS_COUNT];
 		int records_count =
-		    agent_proxy_resolve_server(agent, agent->config.stun_server_host, service, records,
+		    agent_transport_resolve_server(agent, agent->config.stun_server_host, service, records,
 		                   MAX_STUN_SERVER_RECORDS_COUNT);
 
 		conn_lock(agent);
-		if (conn_poll_proxy_enabled(agent) && agent->state == JUICE_STATE_FAILED) {
+		if (conn_proxy_enabled(agent) && agent->state == JUICE_STATE_FAILED) {
 			conn_unlock(agent);
 			return -1;
 		}
@@ -727,12 +726,7 @@ int agent_send(juice_agent_t *agent, const char *data, size_t size, int ds) {
 		return ret;
 	}
 
-	return agent_direct_send(agent, &selected_entry->record, data, size, ds);
-}
-
-int agent_direct_send(juice_agent_t *agent, const addr_record_t *dst, const char *data, size_t size,
-                      int ds) {
-	return conn_send(agent, dst, data, size, ds);
+	return conn_send(agent, &selected_entry->record, data, size, ds);
 }
 
 int agent_relay_send(juice_agent_t *agent, agent_stun_entry_t *entry, const addr_record_t *dst,
@@ -767,7 +761,7 @@ int agent_relay_send(juice_agent_t *agent, agent_stun_entry_t *entry, const addr
 		return -1;
 	}
 
-	return agent_proxy_send_entry(agent, entry, buffer, size, ds);
+	return agent_transport_send_entry(agent, entry, buffer, size, ds);
 }
 
 int agent_channel_send(juice_agent_t *agent, agent_stun_entry_t *entry, const addr_record_t *record,
@@ -793,7 +787,7 @@ int agent_channel_send(juice_agent_t *agent, agent_stun_entry_t *entry, const ad
 		return -1;
 	}
 
-	return agent_proxy_send_entry(agent, entry, buffer, len, ds);
+	return agent_transport_send_entry(agent, entry, buffer, len, ds);
 }
 
 juice_state_t agent_get_state(juice_agent_t *agent) {
@@ -911,7 +905,7 @@ void agent_register_entry_for_candidate_pair(juice_agent_t *agent, ice_candidate
 	entry->pair = pair;
 	entry->record = pair->remote->resolved;
 	entry->relay_entry = relay_entry;
-	if (conn_poll_proxy_hostnames(agent) && !entry->record.len &&
+	if (conn_proxy_hostnames(agent) && !entry->record.len &&
 	    pair->remote->transport == ICE_CANDIDATE_TRANSPORT_UDP &&
 	    !addr_is_numeric_hostname(pair->remote->hostname)) {
 		char *end = NULL;
@@ -1451,7 +1445,7 @@ int agent_dispatch_stun(juice_agent_t *agent, void *buf, size_t size, stun_messa
 		if (entry->destination_hostname &&
 		    (entry->type != AGENT_STUN_ENTRY_TYPE_SERVER || !STUN_IS_RESPONSE(msg->msg_class) ||
 		     msg->has_integrity || (msg->msg_class == STUN_CLASS_RESP_SUCCESS && !msg->mapped.len) ||
-		     !agent_proxy_pin_server(agent, entry, src, relayed)))
+		     !agent_transport_pin_server(agent, entry, src, relayed)))
 			return -1;
 		return agent_process_stun_binding(agent, msg, entry, src, relayed);
 
@@ -1468,7 +1462,7 @@ int agent_dispatch_stun(juice_agent_t *agent, void *buf, size_t size, stun_messa
 		      (msg->msg_method != STUN_METHOD_ALLOCATE ||
 		       (msg->msg_class == STUN_CLASS_RESP_ERROR && msg->error_code == 401 &&
 		        (!*msg->credentials.realm || !*msg->credentials.nonce)))) ||
-		     !agent_proxy_pin_server(agent, entry, src, relayed)))
+		     !agent_transport_pin_server(agent, entry, src, relayed)))
 			return -1;
 		return agent_process_turn_allocate(agent, msg, entry);
 
@@ -1478,7 +1472,7 @@ int agent_dispatch_stun(juice_agent_t *agent, void *buf, size_t size, stun_messa
 			return -1;
 		}
 		if (entry->destination_hostname && (!entry->record.len ||
-		    !agent_proxy_pin_server(agent, entry, src, relayed)))
+		    !agent_transport_pin_server(agent, entry, src, relayed)))
 			return -1;
 		return agent_process_turn_create_permission(agent, msg, entry);
 
@@ -1488,7 +1482,7 @@ int agent_dispatch_stun(juice_agent_t *agent, void *buf, size_t size, stun_messa
 			return -1;
 		}
 		if (entry->destination_hostname && (!entry->record.len ||
-		    !agent_proxy_pin_server(agent, entry, src, relayed)))
+		    !agent_transport_pin_server(agent, entry, src, relayed)))
 			return -1;
 		return agent_process_turn_channel_bind(agent, msg, entry);
 
@@ -1640,7 +1634,7 @@ int agent_process_stun_binding(juice_agent_t *agent, const stun_message_t *msg,
 			}
 
 			if (entry->destination_hostname && !entry->record.len &&
-			    !agent_proxy_pin_candidate(agent, entry, src))
+			    !agent_transport_pin_candidate(agent, entry, src))
 				return -1;
 
 			if (pair->state != ICE_CANDIDATE_PAIR_STATE_SUCCEEDED) {
@@ -1864,7 +1858,7 @@ int agent_send_stun_binding(juice_agent_t *agent, agent_stun_entry_t *entry, stu
 	}
 
 	// Direct send
-	int ret = agent_proxy_send_entry(agent, entry, buffer, size, 0);
+	int ret = agent_transport_send_entry(agent, entry, buffer, size, 0);
 	if (ret < 0) {
 		if (ret == -SENETUNREACH)
 			JLOG_INFO("STUN binding failed: Network unreachable");
@@ -2087,7 +2081,7 @@ int agent_send_turn_allocate_request(juice_agent_t *agent, const agent_stun_entr
 		JLOG_ERROR("STUN message write failed");
 		return -1;
 	}
-	if (agent_proxy_send_entry(agent, entry, buffer, size, 0) < 0) {
+	if (agent_transport_send_entry(agent, entry, buffer, size, 0) < 0) {
 		JLOG_WARN("STUN message send failed");
 		return -1;
 	}
@@ -2184,7 +2178,7 @@ int agent_send_turn_create_permission_request(juice_agent_t *agent, agent_stun_e
 		JLOG_ERROR("STUN message write failed");
 		return -1;
 	}
-	if (agent_proxy_send_entry(agent, entry, buffer, size, ds) < 0) {
+	if (agent_transport_send_entry(agent, entry, buffer, size, ds) < 0) {
 		JLOG_WARN("STUN message send failed");
 		return -1;
 	}
@@ -2292,7 +2286,7 @@ int agent_send_turn_channel_bind_request(juice_agent_t *agent, agent_stun_entry_
 		JLOG_ERROR("STUN message write failed");
 		return -1;
 	}
-	if (agent_proxy_send_entry(agent, entry, buffer, size, ds) < 0) {
+	if (agent_transport_send_entry(agent, entry, buffer, size, ds) < 0) {
 		JLOG_WARN("STUN message send failed");
 		return -1;
 	}
@@ -2496,7 +2490,7 @@ int agent_add_candidate_pair(juice_agent_t *agent, ice_candidate_t *local, // lo
 
 	// TURN CreatePermission requires a numeric peer IP address. SOCKS5 domain-name
 	// forwarding cannot resolve the peer address embedded in a TURN request.
-	if (conn_poll_proxy_hostnames(agent) && local &&
+	if (conn_proxy_hostnames(agent) && local &&
 	    local->type == ICE_CANDIDATE_TYPE_RELAYED && !remote->resolved.len &&
 	    !addr_is_numeric_hostname(remote->hostname)) {
 		JLOG_INFO("Ignoring unresolved remote hostname for TURN-relayed candidate pair");
@@ -2871,11 +2865,11 @@ int agent_set_socks5_proxy(juice_agent_t *agent, const juice_socks5_proxy_t *con
 	                         strlen(config->username) > 255 || strlen(config->password) > 255)))
 		return JUICE_ERR_INVALID;
 
-	return conn_poll_proxy_set(agent, config);
+	return conn_set_proxy(agent, config);
 }
 
 void agent_translate_host_candidate_entry(juice_agent_t *agent, agent_stun_entry_t *entry) {
-	if (conn_poll_proxy_enabled(agent) || !entry->pair || entry->pair->remote->type != ICE_CANDIDATE_TYPE_HOST)
+	if (conn_proxy_enabled(agent) || !entry->pair || entry->pair->remote->type != ICE_CANDIDATE_TYPE_HOST)
 		return;
 
 #if defined(JUICE_ENABLE_LOCAL_ADDRESS_TRANSLATION) && JUICE_ENABLE_LOCAL_ADDRESS_TRANSLATION
