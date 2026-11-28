@@ -15,6 +15,28 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct agent_transport_datagram_ops {
+	int (*send)(void *impl, socket_t udp_sock, const addr_record_t *dst, const char *data, size_t size);
+	int (*send_domain)(void *impl, socket_t udp_sock, const char *host, uint16_t port,
+	                   const char *data, size_t size);
+	int (*recv)(void *impl, socket_t udp_sock, char *buffer, size_t size, addr_record_t *src);
+} agent_transport_datagram_ops_t;
+
+typedef struct agent_transport_stream_ops {
+	void *(*start)(void *impl, const addr_record_t *dst, const char *hostname,
+	               uint16_t port, socket_t *sock);
+	short (*events)(const void *session);
+	timestamp_t (*deadline)(const void *session);
+	int (*process)(void *session, socket_t sock, short events);
+	void (*destroy)(void *session);
+} agent_transport_stream_ops_t;
+
+typedef struct agent_transport_event_ops {
+	int (*prepare)(void *impl, struct pollfd *pfd);
+	int (*process)(void *impl, socket_t udp_sock, const struct pollfd *pfd);
+	timestamp_t (*deadline)(const void *impl);
+} agent_transport_event_ops_t;
+
 typedef struct agent_transport_ops {
 	void (*destroy)(void *impl);
 	bool (*resolve_hostnames)(const void *impl);
@@ -22,19 +44,9 @@ typedef struct agent_transport_ops {
 	int (*ready)(const void *impl);
 	void (*close)(void *impl);
 	int (*get_server)(void *impl, addr_record_t *server);
-	int (*poll_prepare)(void *impl, struct pollfd *pfd);
-	int (*poll_process)(void *impl, socket_t udp_sock, const struct pollfd *pfd);
-	timestamp_t (*deadline)(const void *impl);
-	int (*send)(void *impl, socket_t udp_sock, const addr_record_t *dst, const char *data, size_t size);
-	int (*send_domain)(void *impl, socket_t udp_sock, const char *host, uint16_t port,
-	                   const char *data, size_t size);
-	int (*recv)(void *impl, socket_t udp_sock, char *buffer, size_t size, addr_record_t *src);
-	void *(*tcp_start)(void *impl, const addr_record_t *dst, const char *hostname,
-	                   uint16_t port, socket_t *sock);
-	short (*tcp_events)(const void *session);
-	timestamp_t (*tcp_deadline)(const void *session);
-	int (*tcp_process)(void *session, socket_t sock, short events);
-	void (*tcp_destroy)(void *session);
+	const agent_transport_datagram_ops_t *datagram;
+	const agent_transport_stream_ops_t *stream;
+	const agent_transport_event_ops_t *events;
 } agent_transport_ops_t;
 
 struct agent_transport {
@@ -43,7 +55,7 @@ struct agent_transport {
 };
 
 typedef struct agent_transport_tcp {
-	const agent_transport_ops_t *ops;
+	const agent_transport_stream_ops_t *ops;
 	void *impl;
 } agent_transport_tcp_t;
 
@@ -118,24 +130,36 @@ static void socks5_transport_tcp_destroy(void *session) {
 	socks5_tcp_destroy((socks5_tcp_t *)session);
 }
 
-static const agent_transport_ops_t socks5_transport_ops = {
-	socks5_transport_destroy,
-	socks5_transport_resolve_hostnames,
-	socks5_transport_open,
-	socks5_transport_ready,
-	socks5_transport_close,
-	socks5_transport_get_server,
-	socks5_transport_poll_prepare,
-	socks5_transport_poll_process,
-	socks5_transport_deadline,
+static const agent_transport_datagram_ops_t socks5_transport_datagram_ops = {
 	socks5_transport_send,
 	socks5_transport_send_domain,
-	socks5_transport_recv,
+	socks5_transport_recv
+};
+
+static const agent_transport_stream_ops_t socks5_transport_stream_ops = {
 	socks5_transport_tcp_start,
 	socks5_transport_tcp_events,
 	socks5_transport_tcp_deadline,
 	socks5_transport_tcp_process,
 	socks5_transport_tcp_destroy
+};
+
+static const agent_transport_event_ops_t socks5_transport_event_ops = {
+	socks5_transport_poll_prepare,
+	socks5_transport_poll_process,
+	socks5_transport_deadline
+};
+
+static const agent_transport_ops_t socks5_transport_ops = {
+	.destroy = socks5_transport_destroy,
+	.resolve_hostnames = socks5_transport_resolve_hostnames,
+	.open = socks5_transport_open,
+	.ready = socks5_transport_ready,
+	.close = socks5_transport_close,
+	.get_server = socks5_transport_get_server,
+	.datagram = &socks5_transport_datagram_ops,
+	.stream = &socks5_transport_stream_ops,
+	.events = &socks5_transport_event_ops
 };
 
 int agent_transport_set_proxy(juice_agent_t *agent, const juice_socks5_proxy_t *config) {
@@ -199,24 +223,24 @@ int agent_transport_get_server(juice_agent_t *agent, addr_record_t *server) {
 
 int agent_transport_poll_prepare(juice_agent_t *agent, struct pollfd *pfd) {
 	agent_transport_t *transport = agent->conn_transport;
-	return transport ? transport->ops->poll_prepare(transport->impl, pfd) : 0;
+	return transport && transport->ops->events ? transport->ops->events->prepare(transport->impl, pfd) : 0;
 }
 
 int agent_transport_poll_process(juice_agent_t *agent, socket_t udp_sock, const struct pollfd *pfd) {
 	agent_transport_t *transport = agent->conn_transport;
-	return transport ? transport->ops->poll_process(transport->impl, udp_sock, pfd) : 0;
+	return transport && transport->ops->events ? transport->ops->events->process(transport->impl, udp_sock, pfd) : 0;
 }
 
 timestamp_t agent_transport_deadline(const juice_agent_t *agent) {
 	const agent_transport_t *transport = agent->conn_transport;
-	return transport ? transport->ops->deadline(transport->impl) : 0;
+	return transport && transport->ops->events ? transport->ops->events->deadline(transport->impl) : 0;
 }
 
 int agent_transport_send(juice_agent_t *agent, socket_t udp_sock,
                          const addr_record_t *dst, const char *data, size_t size) {
 	agent_transport_t *transport = agent->conn_transport;
 	if (transport)
-		return transport->ops->send(transport->impl, udp_sock, dst, data, size);
+		return transport->ops->datagram ? transport->ops->datagram->send(transport->impl, udp_sock, dst, data, size) : -1;
 
 	int ret = udp_sendto(udp_sock, data, size, dst);
 	return ret < 0 ? -sockerrno : ret;
@@ -225,14 +249,15 @@ int agent_transport_send(juice_agent_t *agent, socket_t udp_sock,
 int agent_transport_send_domain(juice_agent_t *agent, socket_t udp_sock, const char *host, uint16_t port,
                                 const char *data, size_t size) {
 	agent_transport_t *transport = agent->conn_transport;
-	return transport ? transport->ops->send_domain(transport->impl, udp_sock, host, port, data, size) : -1;
+	return transport && transport->ops->datagram ?
+	       transport->ops->datagram->send_domain(transport->impl, udp_sock, host, port, data, size) : -1;
 }
 
 int agent_transport_recv(juice_agent_t *agent, socket_t udp_sock, char *buffer,
                          size_t size, addr_record_t *src) {
 	agent_transport_t *transport = agent->conn_transport;
 	if (transport)
-		return transport->ops->recv(transport->impl, udp_sock, buffer, size, src);
+		return transport->ops->datagram ? transport->ops->datagram->recv(transport->impl, udp_sock, buffer, size, src) : -1;
 
 	int len;
 	do {
@@ -252,42 +277,44 @@ void *agent_transport_tcp_start(juice_agent_t *agent, const addr_record_t *dst,
 		return NULL;
 	}
 
-	void *session = transport->ops->tcp_start(transport->impl, dst, hostname, port, sock);
+	if (!transport->ops->stream)
+		return NULL;
+	void *session = transport->ops->stream->start(transport->impl, dst, hostname, port, sock);
 	if (!session)
 		return NULL;
 
 	agent_transport_tcp_t *tcp = malloc(sizeof(agent_transport_tcp_t));
 	if (!tcp) {
-		transport->ops->tcp_destroy(session);
+		transport->ops->stream->destroy(session);
 		closesocket(*sock);
 		*sock = INVALID_SOCKET;
 		return NULL;
 	}
-	tcp->ops = transport->ops;
+	tcp->ops = transport->ops->stream;
 	tcp->impl = session;
 	return tcp;
 }
 
 short agent_transport_tcp_events(const void *session) {
 	const agent_transport_tcp_t *tcp = session;
-	return tcp ? tcp->ops->tcp_events(tcp->impl) : POLLOUT;
+	return tcp ? tcp->ops->events(tcp->impl) : POLLOUT;
 }
 
 timestamp_t agent_transport_tcp_deadline(const void *session) {
 	const agent_transport_tcp_t *tcp = session;
-	return tcp ? tcp->ops->tcp_deadline(tcp->impl) : 0;
+	return tcp ? tcp->ops->deadline(tcp->impl) : 0;
 }
 
 int agent_transport_tcp_process(void *session, socket_t sock, short events) {
 	agent_transport_tcp_t *tcp = session;
-	return tcp ? tcp->ops->tcp_process(tcp->impl, sock, events) : -1;
+	return tcp ? tcp->ops->process(tcp->impl, sock, events) : -1;
 }
 
 void agent_transport_tcp_destroy(void *session) {
 	agent_transport_tcp_t *tcp = session;
 	if (!tcp)
 		return;
-	tcp->ops->tcp_destroy(tcp->impl);
+	tcp->ops->destroy(tcp->impl);
 	free(tcp);
 }
 
