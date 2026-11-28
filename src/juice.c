@@ -9,6 +9,7 @@
 #include "juice.h"
 #include "addr.h"
 #include "agent.h"
+#include "conn.h"
 #include "ice.h"
 
 #ifndef NO_SERVER
