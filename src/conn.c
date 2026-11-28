@@ -7,6 +7,7 @@
  */
 
 #include "conn.h"
+#include "agent_transport.h"
 #include "agent.h"
 #include "conn_mux.h"
 #include "conn_poll.h"
@@ -272,47 +273,35 @@ int conn_set_proxy(juice_agent_t *agent, const juice_socks5_proxy_t *config) {
 	                         strlen(config->username) > 255 || strlen(config->password) > 255)))
 		return JUICE_ERR_INVALID;
 
-	return conn_poll_proxy_set(agent, config);
+	return agent_transport_set_proxy(agent, config);
 }
 
 void conn_transport_destroy(juice_agent_t *agent) {
-	if (agent->config.concurrency_mode == JUICE_CONCURRENCY_MODE_POLL)
-		conn_poll_proxy_destroy(agent);
+	agent_transport_destroy(agent);
 }
 
 bool conn_transport_enabled(const juice_agent_t *agent) {
-	return agent->config.concurrency_mode == JUICE_CONCURRENCY_MODE_POLL &&
-	       conn_poll_proxy_enabled(agent);
+	return agent_transport_enabled(agent);
 }
 
 bool conn_transport_resolve_hostnames(const juice_agent_t *agent) {
-	return agent->config.concurrency_mode == JUICE_CONCURRENCY_MODE_POLL &&
-	       conn_poll_proxy_hostnames(agent);
+	return agent_transport_resolve_hostnames_enabled(agent);
 }
 
 int conn_transport_open(juice_agent_t *agent, const udp_socket_config_t *config) {
-	if (agent->config.concurrency_mode != JUICE_CONCURRENCY_MODE_POLL)
-		return 0;
-
-	return conn_poll_proxy_open(agent, config);
+	return agent_transport_open(agent, config);
 }
 
 int conn_transport_ready(const juice_agent_t *agent) {
-	if (agent->config.concurrency_mode != JUICE_CONCURRENCY_MODE_POLL || !agent->conn_transport)
-		return 1;
-	return conn_poll_proxy_ready(agent);
+	return agent_transport_ready(agent);
 }
 
 void conn_transport_close(juice_agent_t *agent) {
-	if (agent->config.concurrency_mode == JUICE_CONCURRENCY_MODE_POLL)
-		conn_poll_proxy_close(agent);
+	agent_transport_close(agent);
 }
 
 int conn_transport_get_server(juice_agent_t *agent, addr_record_t *server) {
-	if (agent->config.concurrency_mode != JUICE_CONCURRENCY_MODE_POLL)
-		return -1;
-
-	return conn_poll_proxy_get_server(agent, server);
+	return agent_transport_get_server(agent, server);
 }
 
 void conn_tcp_connect(juice_agent_t *agent, const addr_record_t *dst,
