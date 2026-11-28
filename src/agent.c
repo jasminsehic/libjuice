@@ -244,13 +244,13 @@ int agent_gather_candidates(juice_agent_t *agent) {
 	}
 
 	addr_record_t records[ICE_MAX_CANDIDATES_COUNT - 1];
-	int records_count = conn_transport_enabled(agent) ? 0 : conn_get_addrs(agent, records, ICE_MAX_CANDIDATES_COUNT - 1);
-	addr_record_t proxy_server;
-	bool has_proxy_server = conn_transport_get_server(agent, &proxy_server) == 0;
+	int records_count = conn_get_addrs(agent, records, ICE_MAX_CANDIDATES_COUNT - 1);
+	addr_record_t transport_server;
+	bool has_transport_server = conn_transport_get_server(agent, &transport_server) == 0;
 	if (records_count < 0) {
 		JLOG_ERROR("Failed to gather local host candidates");
 		records_count = 0;
-	} else if (records_count == 0 && !conn_transport_enabled(agent)) {
+	} else if (records_count == 0 && !has_transport_server) {
 		JLOG_WARN("No local host candidates gathered");
 	} else if (records_count > ICE_MAX_CANDIDATES_COUNT - 1)
 		records_count = ICE_MAX_CANDIDATES_COUNT - 1;
@@ -280,7 +280,7 @@ int agent_gather_candidates(juice_agent_t *agent) {
 	}
 
 	if (agent->ice_tcp_mode == JUICE_ICE_TCP_MODE_ACTIVE) {
-		if (records_count > 0 || has_proxy_server) {
+		if (records_count > 0 || has_transport_server) {
 			// RFC 6544: The connection-address encoded into the candidate-attribute for
 			// active candidates MUST be set to the IP address that will be used for the
 			// attempt, but the port(s) MUST be set to 9 (i.e., Discard).
@@ -289,7 +289,7 @@ int agent_gather_candidates(juice_agent_t *agent) {
 			for (int i = 0; i < 2; ++i) {
 				int family = families[i];
 				for (int j = 0; j < (records_count ? records_count : 1); ++j) {
-					addr_record_t *record = records_count ? records + j : &proxy_server;
+					addr_record_t *record = records_count ? records + j : &transport_server;
 					if (record->addr.ss_family == family) {
 						addr_record_t tcp_record;
 						memcpy(&tcp_record, record, sizeof(addr_record_t));
