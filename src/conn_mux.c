@@ -327,6 +327,11 @@ int conn_mux_prepare(conn_registry_t *registry, struct pollfd **out_pfds,
                      timestamp_t *next_timestamp) {
 	*next_timestamp = current_timestamp() + 60000;
 	mutex_lock(&registry->mutex);
+	registry_impl_t *impl = registry->impl;
+	if (registry->agents_count == 0 && !impl->cb_mux_incoming) {
+		mutex_unlock(&registry->mutex);
+		return 0;
+	}
 	size_t capacity = 1;
 	for (int i = 0; i < registry->agents_size; ++i) {
 		juice_agent_t *agent = registry->agents[i];
@@ -350,7 +355,6 @@ int conn_mux_prepare(conn_registry_t *registry, struct pollfd **out_pfds,
 	}
 	*out_pfds = pfds;
 	memset(pfds, 0, capacity * sizeof(struct pollfd));
-	registry_impl_t *impl = registry->impl;
 	pfds[0].fd = impl->sock;
 	pfds[0].events = POLLIN;
 	nfds_t index = 1;
