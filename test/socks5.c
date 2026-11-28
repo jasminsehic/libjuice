@@ -68,6 +68,34 @@ static int test_addresses(void) {
 	return 0;
 }
 
+static thread_return_t THREAD_CALL reject_proxy_run(void *arg) {
+	socket_t listener = *(socket_t *)arg;
+	socket_t client = accept(listener, NULL, NULL);
+	if (client == INVALID_SOCKET)
+		return (thread_return_t)0;
+
+	unsigned char greeting[3];
+	size_t offset = 0;
+	while (offset < sizeof(greeting)) {
+		int ret = recv(client, (char *)greeting + offset, (int)(sizeof(greeting) - offset), 0);
+		if (ret <= 0)
+			goto done;
+		offset += (size_t)ret;
+	}
+	const unsigned char response[] = {5, 0xff};
+	offset = 0;
+	while (offset < sizeof(response)) {
+		int ret = send(client, (const char *)response + offset, (int)(sizeof(response) - offset), 0);
+		if (ret <= 0)
+			break;
+		offset += (size_t)ret;
+	}
+
+done:
+	closesocket(client);
+	return (thread_return_t)0;
+}
+
 static int test_refused(void) {
 	juice_config_t config = {0};
 	juice_agent_t *agent = juice_create(&config);
@@ -79,11 +107,15 @@ static int test_refused(void) {
 	addr.sin_family = AF_INET;
 	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	socklen_t addrlen = sizeof(addr);
+	thread_t thread;
+	bool started = false;
 	int ret = -1;
 	if (refused == INVALID_SOCKET ||
 	    bind(refused, (const struct sockaddr *)&addr, sizeof(addr)) ||
-	    getsockname(refused, (struct sockaddr *)&addr, &addrlen))
+	    getsockname(refused, (struct sockaddr *)&addr, &addrlen) ||
+	    listen(refused, 1) || thread_init(&thread, reject_proxy_run, &refused))
 		goto done;
+	started = true;
 
 	juice_socks5_proxy_t proxy = {"127.0.0.1", ntohs(addr.sin_port), NULL, NULL, false};
 	if (juice_set_socks5_proxy(agent, &proxy) != JUICE_ERR_SUCCESS ||
@@ -116,6 +148,8 @@ static int test_refused(void) {
 	ret = 0;
 
 done:
+	if (started)
+		thread_join(thread, NULL);
 	if (refused != INVALID_SOCKET)
 		closesocket(refused);
 	juice_destroy(agent);
