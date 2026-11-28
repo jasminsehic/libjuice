@@ -25,7 +25,7 @@ bool agent_transport_has_nonnumeric_server_hostnames(const juice_config_t *confi
 }
 
 int agent_transport_resolve_server(juice_agent_t *agent, const char *host, const char *service,
-                               addr_record_t *records, size_t count) {
+                                   addr_record_t *records, size_t count) {
 	if (conn_transport_resolve_hostnames(agent) && !addr_is_numeric_hostname(host)) {
 		if (!*host || strlen(host) > 255)
 			return -1;
@@ -37,7 +37,7 @@ int agent_transport_resolve_server(juice_agent_t *agent, const char *host, const
 }
 
 int agent_transport_send_entry(juice_agent_t *agent, const agent_stun_entry_t *entry,
-                           const char *data, size_t size, int ds) {
+                               const char *data, size_t size, int ds) {
 	if (entry->destination_hostname && !entry->record.len)
 		return conn_send_domain(agent, entry->destination_hostname, entry->destination_port,
 		                             data, size);
@@ -45,7 +45,7 @@ int agent_transport_send_entry(juice_agent_t *agent, const agent_stun_entry_t *e
 }
 
 bool agent_transport_pin_server(juice_agent_t *agent, agent_stun_entry_t *entry,
-                            const addr_record_t *src, const addr_record_t *relayed) {
+                                const addr_record_t *src, const addr_record_t *relayed) {
 	if (!entry->destination_hostname)
 		return true;
 	if (relayed || !src->len || src->socktype != SOCK_DGRAM)
@@ -73,7 +73,7 @@ bool agent_transport_pin_server(juice_agent_t *agent, agent_stun_entry_t *entry,
 }
 
 bool agent_transport_pin_candidate(juice_agent_t *agent, agent_stun_entry_t *entry,
-                               const addr_record_t *src) {
+                                   const addr_record_t *src) {
 	ice_candidate_pair_t *pair = entry->pair;
 	if (!src->len || src->socktype != SOCK_DGRAM) {
 		entry->state = AGENT_STUN_ENTRY_STATE_FAILED;
