@@ -270,34 +270,34 @@ int conn_set_proxy(juice_agent_t *agent, const juice_socks5_proxy_t *config) {
 	return conn_poll_proxy_set(agent, config);
 }
 
-void conn_proxy_destroy(juice_agent_t *agent) {
+void conn_transport_destroy(juice_agent_t *agent) {
 	if (agent->config.concurrency_mode == JUICE_CONCURRENCY_MODE_POLL)
 		conn_poll_proxy_destroy(agent);
 }
 
-bool conn_proxy_enabled(const juice_agent_t *agent) {
+bool conn_transport_enabled(const juice_agent_t *agent) {
 	return agent->config.concurrency_mode == JUICE_CONCURRENCY_MODE_POLL &&
 	       conn_poll_proxy_enabled(agent);
 }
 
-bool conn_proxy_hostnames(const juice_agent_t *agent) {
+bool conn_transport_resolve_hostnames(const juice_agent_t *agent) {
 	return agent->config.concurrency_mode == JUICE_CONCURRENCY_MODE_POLL &&
 	       conn_poll_proxy_hostnames(agent);
 }
 
-int conn_proxy_open(juice_agent_t *agent, const udp_socket_config_t *config) {
+int conn_transport_open(juice_agent_t *agent, const udp_socket_config_t *config) {
 	if (agent->config.concurrency_mode != JUICE_CONCURRENCY_MODE_POLL)
 		return 0;
 
 	return conn_poll_proxy_open(agent, config);
 }
 
-void conn_proxy_close(juice_agent_t *agent) {
+void conn_transport_close(juice_agent_t *agent) {
 	if (agent->config.concurrency_mode == JUICE_CONCURRENCY_MODE_POLL)
 		conn_poll_proxy_close(agent);
 }
 
-int conn_proxy_get_server(juice_agent_t *agent, addr_record_t *server) {
+int conn_transport_get_server(juice_agent_t *agent, addr_record_t *server) {
 	if (agent->config.concurrency_mode != JUICE_CONCURRENCY_MODE_POLL)
 		return -1;
 
