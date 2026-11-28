@@ -1475,14 +1475,23 @@ int agent_dispatch_stun(juice_agent_t *agent, void *buf, size_t size, stun_messa
 			          "authentication disabled?)");
 			return -1;
 		}
-		if (entry->destination_hostname &&
-		    (entry->type != AGENT_STUN_ENTRY_TYPE_RELAY || !STUN_IS_RESPONSE(msg->msg_class) ||
-		     (!entry->record.len &&
-		      (msg->msg_method != STUN_METHOD_ALLOCATE ||
-		       (msg->msg_class == STUN_CLASS_RESP_ERROR && msg->error_code == 401 &&
-		        (!*msg->credentials.realm || !*msg->credentials.nonce)))) ||
-		     !agent_transport_pin_server(agent, entry, src, relayed)))
-			return -1;
+		if (entry->destination_hostname) {
+			if (entry->type != AGENT_STUN_ENTRY_TYPE_RELAY || !STUN_IS_RESPONSE(msg->msg_class))
+				return -1;
+
+			if (!entry->record.len) {
+				if (msg->msg_method != STUN_METHOD_ALLOCATE)
+					return -1;
+
+				// The initial TURN 401 challenge must provide credentials before pinning the server.
+				if (msg->msg_class == STUN_CLASS_RESP_ERROR && msg->error_code == 401 &&
+				    (!*msg->credentials.realm || !*msg->credentials.nonce))
+					return -1;
+			}
+
+			if (!agent_transport_pin_server(agent, entry, src, relayed))
+				return -1;
+		}
 		return agent_process_turn_allocate(agent, msg, entry);
 
 	case STUN_METHOD_CREATE_PERMISSION:
