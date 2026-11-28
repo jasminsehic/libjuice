@@ -217,7 +217,7 @@ static int grow_map(registry_impl_t *impl, int new_size) {
 	return 0;
 }
 
-int conn_mux_prepare(conn_registry_t *registry, struct pollfd *pfd, timestamp_t *next_timestamp);
+int conn_mux_prepare(conn_registry_t *registry, struct pollfd **pfds, timestamp_t *next_timestamp);
 int conn_mux_process(conn_registry_t *registry, struct pollfd *pfd);
 int conn_mux_recv(conn_registry_t *registry, char *buffer, size_t size, addr_record_t *src);
 void conn_mux_fail(conn_registry_t *registry);
