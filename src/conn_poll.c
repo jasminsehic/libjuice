@@ -379,8 +379,6 @@ void conn_poll_process_tcp(juice_agent_t *agent, struct pollfd *pfd) {
 			JLOG_DEBUG("SOCKS5 TCP CONNECT failed");
 			conn_poll_change_tcp_fail(agent);
 		} else if (ret > 0) {
-			socks5_tcp_destroy(conn_impl->socks5_tcp);
-			conn_impl->socks5_tcp = NULL;
 			conn_poll_change_tcp_state(agent, TCP_STATE_CONNECTED);
 		}
 		return;
@@ -477,10 +475,6 @@ void conn_poll_process_tcp(juice_agent_t *agent, struct pollfd *pfd) {
 
 void conn_poll_change_tcp_fail(juice_agent_t *agent) {
 	conn_impl_t *conn_impl = agent->conn_impl;
-	if (conn_impl->socks5_tcp) {
-		socks5_tcp_destroy(conn_impl->socks5_tcp);
-		conn_impl->socks5_tcp = NULL;
-	}
 	if (conn_impl->tcp_sock != INVALID_SOCKET) {
 		closesocket(conn_impl->tcp_sock);
 		conn_impl->tcp_sock = INVALID_SOCKET;
@@ -492,7 +486,12 @@ void conn_poll_change_tcp_fail(juice_agent_t *agent) {
 
 void conn_poll_change_tcp_state(juice_agent_t *agent, tcp_state_t state) {
 	conn_impl_t *conn_impl = agent->conn_impl;
-	if(conn_impl->tcp_state != state) {
+	if (conn_impl->tcp_state != state) {
+		if (conn_impl->tcp_state == TCP_STATE_CONNECTING && state != TCP_STATE_CONNECTING &&
+		    conn_impl->socks5_tcp) {
+			socks5_tcp_destroy(conn_impl->socks5_tcp);
+			conn_impl->socks5_tcp = NULL;
+		}
 		switch(state) {
 			case TCP_STATE_DISCONNECTED:
 				JLOG_DEBUG("TCP state changed to disconnected");
@@ -511,10 +510,6 @@ void conn_poll_change_tcp_state(juice_agent_t *agent, tcp_state_t state) {
 		}
 		conn_impl->tcp_state = state;
 		if (agent_conn_tcp_state(agent, &conn_impl->tcp_dst, state) != 0) {
-			if (conn_impl->socks5_tcp) {
-				socks5_tcp_destroy(conn_impl->socks5_tcp);
-				conn_impl->socks5_tcp = NULL;
-			}
 			if (conn_impl->tcp_sock != INVALID_SOCKET) {
 				closesocket(conn_impl->tcp_sock);
 				conn_impl->tcp_sock = INVALID_SOCKET;
