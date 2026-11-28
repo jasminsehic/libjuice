@@ -641,7 +641,10 @@ int conn_mux_run(conn_registry_t *registry) {
 	int count;
 	while ((count = conn_mux_prepare(registry, &pfds, &next_timestamp)) > 0) {
 		timediff_t timediff = next_timestamp - current_timestamp();
-		if (timediff < 0) timediff = 0;
+		if (timediff < 0)
+			timediff = 0;
+		else if (timediff > 1000)
+			timediff = 1000; // Periodically recheck registry lifecycle if an interrupt is lost.
 		int ret = poll(pfds, (nfds_t)count, (int)timediff);
 		if (ret < 0) {
 			if (sockerrno == SEINTR || sockerrno == SEAGAIN) continue;
