@@ -30,7 +30,7 @@ int test_stun_unhandled_unhandle(void);
 int test_tcp(void);
 int test_socks5_tcp(void);
 int test_tcp_bad_candidate(void);
-int test_socks5(void);
+int test_socks5_udp(void);
 
 #ifndef NO_SERVER
 int test_server(void);
