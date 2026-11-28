@@ -36,14 +36,6 @@ int agent_transport_resolve_server(juice_agent_t *agent, const char *host, const
 	return addr_resolve(host, service, SOCK_DGRAM, records, count);
 }
 
-int agent_transport_send_entry(juice_agent_t *agent, const agent_stun_entry_t *entry,
-                               const char *data, size_t size, int ds) {
-	if (entry->destination_hostname && !entry->record.len)
-		return conn_send_domain(agent, entry->destination_hostname, entry->destination_port,
-		                             data, size);
-	return conn_send(agent, &entry->record, data, size, ds);
-}
-
 bool agent_transport_pin_server(juice_agent_t *agent, agent_stun_entry_t *entry,
                                 const addr_record_t *src, const addr_record_t *relayed) {
 	if (!entry->destination_hostname)

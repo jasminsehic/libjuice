@@ -726,7 +726,7 @@ int agent_send(juice_agent_t *agent, const char *data, size_t size, int ds) {
 		return ret;
 	}
 
-	return conn_send(agent, &selected_entry->record, data, size, ds);
+	return conn_send(agent, &selected_entry->record, NULL, 0, data, size, ds);
 }
 
 int agent_relay_send(juice_agent_t *agent, agent_stun_entry_t *entry, const addr_record_t *dst,
@@ -761,7 +761,8 @@ int agent_relay_send(juice_agent_t *agent, agent_stun_entry_t *entry, const addr
 		return -1;
 	}
 
-	return agent_transport_send_entry(agent, entry, buffer, size, ds);
+	return conn_send(agent, &entry->record, entry->destination_hostname, entry->destination_port,
+	                 buffer, size, ds);
 }
 
 int agent_channel_send(juice_agent_t *agent, agent_stun_entry_t *entry, const addr_record_t *record,
@@ -787,7 +788,8 @@ int agent_channel_send(juice_agent_t *agent, agent_stun_entry_t *entry, const ad
 		return -1;
 	}
 
-	return agent_transport_send_entry(agent, entry, buffer, len, ds);
+	return conn_send(agent, &entry->record, entry->destination_hostname, entry->destination_port,
+	                 buffer, len, ds);
 }
 
 juice_state_t agent_get_state(juice_agent_t *agent) {
@@ -1858,7 +1860,8 @@ int agent_send_stun_binding(juice_agent_t *agent, agent_stun_entry_t *entry, stu
 	}
 
 	// Direct send
-	int ret = agent_transport_send_entry(agent, entry, buffer, size, 0);
+	int ret = conn_send(agent, &entry->record, entry->destination_hostname, entry->destination_port,
+	                 buffer, size, 0);
 	if (ret < 0) {
 		if (ret == -SENETUNREACH)
 			JLOG_INFO("STUN binding failed: Network unreachable");
@@ -2081,7 +2084,8 @@ int agent_send_turn_allocate_request(juice_agent_t *agent, const agent_stun_entr
 		JLOG_ERROR("STUN message write failed");
 		return -1;
 	}
-	if (agent_transport_send_entry(agent, entry, buffer, size, 0) < 0) {
+	if (conn_send(agent, &entry->record, entry->destination_hostname, entry->destination_port,
+	                 buffer, size, 0) < 0) {
 		JLOG_WARN("STUN message send failed");
 		return -1;
 	}
@@ -2178,7 +2182,8 @@ int agent_send_turn_create_permission_request(juice_agent_t *agent, agent_stun_e
 		JLOG_ERROR("STUN message write failed");
 		return -1;
 	}
-	if (agent_transport_send_entry(agent, entry, buffer, size, ds) < 0) {
+	if (conn_send(agent, &entry->record, entry->destination_hostname, entry->destination_port,
+	                 buffer, size, ds) < 0) {
 		JLOG_WARN("STUN message send failed");
 		return -1;
 	}
@@ -2286,7 +2291,8 @@ int agent_send_turn_channel_bind_request(juice_agent_t *agent, agent_stun_entry_
 		JLOG_ERROR("STUN message write failed");
 		return -1;
 	}
-	if (agent_transport_send_entry(agent, entry, buffer, size, ds) < 0) {
+	if (conn_send(agent, &entry->record, entry->destination_hostname, entry->destination_port,
+	                 buffer, size, ds) < 0) {
 		JLOG_WARN("STUN message send failed");
 		return -1;
 	}

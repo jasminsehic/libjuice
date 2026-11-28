@@ -28,7 +28,7 @@ int conn_poll_interrupt(juice_agent_t *agent);
 int conn_poll_send(juice_agent_t *agent, const addr_record_t *dst, const char *data, size_t size,
                         int ds);
 int conn_poll_send_domain(juice_agent_t *agent, const char *host, uint16_t port,
-                          const char *data, size_t size);
+                          const char *data, size_t size, int ds);
 void conn_poll_tcp_connect(juice_agent_t *agent, const addr_record_t *dst);
 int conn_poll_get_addrs(juice_agent_t *agent, addr_record_t *records, size_t size);
 int conn_poll_proxy_set(juice_agent_t *agent, const juice_socks5_proxy_t *config);

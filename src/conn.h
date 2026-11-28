@@ -45,7 +45,7 @@ typedef struct conn_mode_entry {
 	int (*send_func)(juice_agent_t *agent, const addr_record_t *dst, const char *data, size_t size,
 	                 int ds);
 	int (*send_domain_func)(juice_agent_t *agent, const char *host, uint16_t port,
-	                        const char *data, size_t size);
+	                        const char *data, size_t size, int ds);
 	void (*tcp_connect_func)(juice_agent_t *agent, const addr_record_t *dst);
 	int (*get_addrs_func)(juice_agent_t *agent, addr_record_t *records, size_t size);
 	int (*mux_listen_func)(conn_registry_t *registry, juice_cb_mux_incoming_t cb, void *user_ptr);
@@ -61,10 +61,8 @@ void conn_destroy(juice_agent_t *agent);
 void conn_lock(juice_agent_t *agent);
 void conn_unlock(juice_agent_t *agent);
 int conn_interrupt(juice_agent_t *agent);
-int conn_send(juice_agent_t *agent, const addr_record_t *dst, const char *data, size_t size,
-              int ds);
-int conn_send_domain(juice_agent_t *agent, const char *host, uint16_t port, const char *data,
-                     size_t size);
+int conn_send(juice_agent_t *agent, const addr_record_t *dst, const char *hostname,
+              uint16_t port, const char *data, size_t size, int ds);
 int conn_set_proxy(juice_agent_t *agent, const juice_socks5_proxy_t *config);
 void conn_transport_destroy(juice_agent_t *agent);
 bool conn_transport_enabled(const juice_agent_t *agent);

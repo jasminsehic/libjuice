@@ -243,24 +243,19 @@ int conn_interrupt(juice_agent_t *agent) {
 	return get_agent_mode_entry(agent)->interrupt_func(agent);
 }
 
-int conn_send(juice_agent_t *agent, const addr_record_t *dst, const char *data, size_t size,
-              int ds) {
-	if (!agent->conn_impl)
-		return -1;
-
-	return get_agent_mode_entry(agent)->send_func(agent, dst, data, size, ds);
-}
-
-int conn_send_domain(juice_agent_t *agent, const char *host, uint16_t port, const char *data,
-                     size_t size) {
+int conn_send(juice_agent_t *agent, const addr_record_t *dst, const char *hostname,
+              uint16_t port, const char *data, size_t size, int ds) {
 	if (!agent->conn_impl)
 		return -1;
 
 	conn_mode_entry_t *entry = get_agent_mode_entry(agent);
-	if (!entry->send_domain_func)
-		return -1;
+	if (hostname && !dst->len) {
+		if (!entry->send_domain_func)
+			return -1;
+		return entry->send_domain_func(agent, hostname, port, data, size, ds);
+	}
 
-	return entry->send_domain_func(agent, host, port, data, size);
+	return entry->send_func(agent, dst, data, size, ds);
 }
 
 int conn_set_proxy(juice_agent_t *agent, const juice_socks5_proxy_t *config) {

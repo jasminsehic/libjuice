@@ -771,11 +771,18 @@ int conn_poll_send(juice_agent_t *agent, const addr_record_t *dst, const char *d
 }
 
 int conn_poll_send_domain(juice_agent_t *agent, const char *host, uint16_t port,
-                          const char *data, size_t size) {
+                          const char *data, size_t size, int ds) {
 	if (!agent->proxy || !agent->conn_impl)
 		return -1;
 	conn_impl_t *conn_impl = agent->conn_impl;
 	mutex_lock(&conn_impl->send_mutex);
+	if (conn_impl->send_ds >= 0 && conn_impl->send_ds != ds) {
+		JLOG_VERBOSE("Setting Differentiated Services field to 0x%X", ds);
+		if (udp_set_diffserv(conn_impl->udp_sock, ds) == 0)
+			conn_impl->send_ds = ds;
+		else
+			conn_impl->send_ds = -1;
+	}
 	int ret = socks5_send_domain(agent->proxy, host, port, data, size);
 	mutex_unlock(&conn_impl->send_mutex);
 	return ret;

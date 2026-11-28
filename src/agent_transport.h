@@ -17,8 +17,6 @@
 bool agent_transport_has_nonnumeric_server_hostnames(const juice_config_t *config);
 int agent_transport_resolve_server(juice_agent_t *agent, const char *host, const char *service,
                                addr_record_t *records, size_t count);
-int agent_transport_send_entry(juice_agent_t *agent, const agent_stun_entry_t *entry,
-                           const char *data, size_t size, int ds);
 bool agent_transport_pin_server(juice_agent_t *agent, agent_stun_entry_t *entry,
                             const addr_record_t *src, const addr_record_t *relayed);
 bool agent_transport_pin_candidate(juice_agent_t *agent, agent_stun_entry_t *entry,
