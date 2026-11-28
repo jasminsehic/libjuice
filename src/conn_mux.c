@@ -43,6 +43,7 @@ typedef struct registry_impl {
 	map_entry_t *map;
 	int map_size;
 	int map_count;
+	bool started;
 	juice_cb_mux_incoming_t cb_mux_incoming;
 	void *mux_incoming_user_ptr;
 } registry_impl_t;
@@ -328,7 +329,7 @@ int conn_mux_prepare(conn_registry_t *registry, struct pollfd **out_pfds,
 	*next_timestamp = current_timestamp() + 60000;
 	mutex_lock(&registry->mutex);
 	registry_impl_t *impl = registry->impl;
-	if (registry->agents_count == 0 && !impl->cb_mux_incoming) {
+	if (impl->started && registry->agents_count == 0 && !impl->cb_mux_incoming) {
 		mutex_unlock(&registry->mutex);
 		return 0;
 	}
@@ -640,6 +641,8 @@ int conn_mux_init(juice_agent_t *agent, conn_registry_t *registry, udp_socket_co
 		JLOG_FATAL("Memory allocation failed for connection impl");
 		return -1;
 	}
+	registry_impl_t *registry_impl = registry->impl;
+	registry_impl->started = true;
 	conn_impl->registry = registry;
 	conn_impl->udp_sock = INVALID_SOCKET;
 	conn_impl->transport_index = -1;
