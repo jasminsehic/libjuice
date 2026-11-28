@@ -6,7 +6,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-#ifndef JUICE_AGENT_PROXY_H
+#ifndef JUICE_AGENT_TRANSPORT_H
 #define JUICE_AGENT_PROXY_H
 
 #include "agent.h"
