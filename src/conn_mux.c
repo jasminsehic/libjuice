@@ -126,6 +126,16 @@ static bool is_ready(const juice_agent_t *agent) {
 	return true;
 }
 
+static void close_agent_transport(juice_agent_t *agent) {
+	if (!agent_transport_enabled(agent))
+		return;
+	conn_impl_t *conn_impl = agent->conn_impl;
+	registry_impl_t *registry_impl = conn_impl->registry->impl;
+	mutex_lock(&registry_impl->send_mutex);
+	agent_transport_close(agent);
+	mutex_unlock(&registry_impl->send_mutex);
+}
+
 static map_entry_t *find_map_entry(registry_impl_t *impl, const addr_record_t *record,
                                    bool allow_deleted);
 static int insert_map_entry(registry_impl_t *impl, const addr_record_t *record,
@@ -515,20 +525,14 @@ int conn_mux_process(conn_registry_t *registry, struct pollfd *pfds) {
 					int event_status = agent_transport_event_process(agent, conn_impl->udp_sock, &event);
 					if (event_status < 0) {
 						JLOG_WARN("Transport event processing failed");
-						registry_impl_t *registry_impl = registry->impl;
-						mutex_lock(&registry_impl->send_mutex);
-						agent_transport_close(agent);
-						mutex_unlock(&registry_impl->send_mutex);
+						close_agent_transport(agent);
 						conn_impl->finished = true;
 						agent_conn_fail(agent);
 						continue;
 					}
 					if (event_status > 0) {
 						JLOG_WARN("Transport control connection lost");
-						registry_impl_t *registry_impl = registry->impl;
-						mutex_lock(&registry_impl->send_mutex);
-						agent_transport_close(agent);
-						mutex_unlock(&registry_impl->send_mutex);
+						close_agent_transport(agent);
 						conn_impl->finished = true;
 						agent_conn_fail(agent);
 						continue;
@@ -537,6 +541,7 @@ int conn_mux_process(conn_registry_t *registry, struct pollfd *pfds) {
 			}
 			int open_status = agent_transport_ready(agent);
 			if (open_status < 0) {
+				close_agent_transport(agent);
 				conn_impl->finished = true;
 				agent_conn_fail(agent);
 				continue;
@@ -554,6 +559,7 @@ int conn_mux_process(conn_registry_t *registry, struct pollfd *pfds) {
 			if (conn_impl->udp_index >= 0 &&
 			    (pfds[conn_impl->udp_index].revents & (POLLERR | POLLNVAL))) {
 				JLOG_WARN("Transport UDP socket error");
+				close_agent_transport(agent);
 				conn_impl->finished = true;
 				agent_conn_fail(agent);
 				continue;
@@ -619,6 +625,7 @@ void conn_mux_fail(conn_registry_t *registry) {
 		juice_agent_t *agent = registry->agents[i];
 		if (is_ready(agent)) {
 			conn_impl_t *conn_impl = agent->conn_impl;
+			close_agent_transport(agent);
 			agent_conn_fail(agent);
 			conn_impl->finished = true;
 		}
@@ -682,8 +689,12 @@ void conn_mux_cleanup(juice_agent_t *agent) {
 	mutex_unlock(&registry->mutex);
 
 	conn_mux_interrupt(agent);
-	if (conn_impl->udp_sock != INVALID_SOCKET)
+	if (conn_impl->udp_sock != INVALID_SOCKET) {
+		registry_impl_t *registry_impl = registry->impl;
+		mutex_lock(&registry_impl->send_mutex);
 		closesocket(conn_impl->udp_sock);
+		mutex_unlock(&registry_impl->send_mutex);
+	}
 	free(conn_impl);
 	agent->conn_impl = NULL;
 }
