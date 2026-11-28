@@ -676,16 +676,39 @@ done:
 #endif
 
 int test_socks5_udp(void) {
-	if (test_addresses() || test_refused())
+	if (test_addresses()) {
+		fprintf(stderr, "SOCKS5 address test failed\\n");
 		return -1;
+	}
+	if (test_refused()) {
+		fprintf(stderr, "SOCKS5 refused proxy test failed\\n");
+		return -1;
+	}
 #ifndef NO_SERVER
-	if (test_tcp_domain_connect() ||
-	    test_connection(&(test_connection_options_t){.turn = false}) ||
-	    test_connection(&(test_connection_options_t){.concurrency_mode = JUICE_CONCURRENCY_MODE_THREAD}) ||
-	    test_connection(&(test_connection_options_t){.turn = true}) ||
-	    test_connection(&(test_connection_options_t){.remote_dns = true}) ||
-	    test_connection(&(test_connection_options_t){.remote_dns = true, .reject_domain = true}))
+	if (test_tcp_domain_connect()) {
+		fprintf(stderr, "SOCKS5 TCP domain test failed\\n");
 		return -1;
+	}
+	if (test_connection(&(test_connection_options_t){.turn = false})) {
+		fprintf(stderr, "SOCKS5 UDP test failed\\n");
+		return -1;
+	}
+	if (test_connection(&(test_connection_options_t){.concurrency_mode = JUICE_CONCURRENCY_MODE_THREAD})) {
+		fprintf(stderr, "SOCKS5 thread transport test failed\\n");
+		return -1;
+	}
+	if (test_connection(&(test_connection_options_t){.turn = true})) {
+		fprintf(stderr, "SOCKS5 TURN test failed\\n");
+		return -1;
+	}
+	if (test_connection(&(test_connection_options_t){.remote_dns = true})) {
+		fprintf(stderr, "SOCKS5 remote DNS test failed\\n");
+		return -1;
+	}
+	if (test_connection(&(test_connection_options_t){.remote_dns = true, .reject_domain = true})) {
+		fprintf(stderr, "SOCKS5 rejected DNS test failed\\n");
+		return -1;
+	}
 #endif
 	return 0;
 }
