@@ -16,6 +16,7 @@
 #include "udp.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 
 #define BUFFER_SIZE 4096
@@ -762,15 +763,28 @@ int conn_mux_send(juice_agent_t *agent, const addr_record_t *dst, const char *da
 int conn_mux_send_domain(juice_agent_t *agent, const char *host, uint16_t port,
                          const char *data, size_t size, int ds) {
 	conn_impl_t *conn_impl = agent->conn_impl;
-	if (!agent_transport_enabled(agent) || conn_impl->udp_sock == INVALID_SOCKET)
-		return -1;
-	registry_impl_t *registry_impl = conn_impl->registry->impl;
-	mutex_lock(&registry_impl->send_mutex);
-	if (udp_set_diffserv(conn_impl->udp_sock, ds) < 0)
-		JLOG_VERBOSE("Unable to set Differentiated Services field");
-	int ret = agent_transport_send_domain(agent, conn_impl->udp_sock, host, port, data, size);
-	mutex_unlock(&registry_impl->send_mutex);
-	return ret;
+	if (agent_transport_enabled(agent)) {
+		if (conn_impl->udp_sock == INVALID_SOCKET)
+			return -1;
+		registry_impl_t *registry_impl = conn_impl->registry->impl;
+		mutex_lock(&registry_impl->send_mutex);
+		if (udp_set_diffserv(conn_impl->udp_sock, ds) < 0)
+			JLOG_VERBOSE("Unable to set Differentiated Services field");
+		int ret = agent_transport_send_domain(agent, conn_impl->udp_sock, host, port, data, size);
+		mutex_unlock(&registry_impl->send_mutex);
+		return ret;
+	}
+
+	char service[ADDR_MAX_NUMERICSERV_LEN];
+	snprintf(service, sizeof(service), "%hu", port);
+	addr_record_t records[8];
+	int count = addr_resolve(host, service, SOCK_DGRAM, records, 8);
+	for (int i = 0; i < count; ++i) {
+		int ret = conn_mux_send(agent, records + i, data, size, ds);
+		if (ret >= 0)
+			return ret;
+	}
+	return -1;
 }
 
 int conn_mux_get_addrs(juice_agent_t *agent, addr_record_t *records, size_t size) {
