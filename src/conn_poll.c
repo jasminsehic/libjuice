@@ -500,7 +500,7 @@ int conn_poll_process(conn_registry_t *registry, pfds_record_t *pfds) {
 
 		if (agent_transport_enabled(agent)) {
 			struct pollfd *proxy_pfd = pfds->pfds + i++;
-			int ret = agent_transport_poll_process(agent, proxy_pfd);
+			int ret = agent_transport_poll_process(agent, conn_impl->udp_sock, proxy_pfd);
 			int open_status = agent_transport_ready(agent);
 			if (open_status < 0 || ret < 0) {
 				JLOG_WARN("SOCKS5 UDP association failed");
@@ -609,7 +609,7 @@ int conn_poll_init(juice_agent_t *agent, conn_registry_t *registry, udp_socket_c
 		return -1;
 	}
 
-	conn_impl->udp_sock = agent_transport_udp_socket(agent, agent_transport_enabled(agent) ? INVALID_SOCKET : udp_create_socket(config));
+	conn_impl->udp_sock = udp_create_socket(config);
 	if (conn_impl->udp_sock == INVALID_SOCKET) {
 		JLOG_ERROR("UDP socket creation failed");
 		free(conn_impl);
@@ -636,8 +636,7 @@ void conn_poll_cleanup(juice_agent_t *agent) {
 	mutex_destroy(&conn_impl->send_mutex);
 	if (agent_transport_enabled(agent))
 		agent_transport_close(agent);
-	else
-		closesocket(conn_impl->udp_sock);
+	closesocket(conn_impl->udp_sock);
 	if (conn_impl->transport_tcp)
 		agent_transport_tcp_destroy(conn_impl->transport_tcp);
 	closesocket(conn_impl->tcp_sock);
@@ -704,8 +703,6 @@ int conn_poll_send(juice_agent_t *agent, const addr_record_t *dst, const char *d
 			// another datagram is buffered, drop
 			ret = -SEAGAIN;
 		}
-	} else if (agent_transport_enabled(agent) && agent_transport_udp_socket(agent, INVALID_SOCKET) == INVALID_SOCKET) {
-		ret = -1;
 	} else {
 		if (conn_impl->send_ds >= 0 && conn_impl->send_ds != ds) {
 			JLOG_VERBOSE("Setting Differentiated Services field to 0x%X", ds);
@@ -744,7 +741,7 @@ int conn_poll_send_domain(juice_agent_t *agent, const char *host, uint16_t port,
 		else
 			conn_impl->send_ds = -1;
 	}
-	int ret = agent_transport_send_domain(agent, host, port, data, size);
+	int ret = agent_transport_send_domain(agent, conn_impl->udp_sock, host, port, data, size);
 	mutex_unlock(&conn_impl->send_mutex);
 	return ret;
 }
@@ -781,3 +778,4 @@ int conn_poll_get_addrs(juice_agent_t *agent, addr_record_t *records, size_t siz
 
 	return agent_transport_enabled(agent) ? 0 : udp_get_addrs(conn_impl->udp_sock, records, size);
 }
+

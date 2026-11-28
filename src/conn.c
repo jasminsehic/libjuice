@@ -183,6 +183,7 @@ int conn_create(juice_agent_t *agent, udp_socket_config_t *config) {
 			return -1;
 		}
 
+
 		agent->conn_index = -1;
 	}
 
@@ -288,8 +289,8 @@ bool conn_transport_resolve_hostnames(const juice_agent_t *agent) {
 	return agent_transport_resolve_hostnames_enabled(agent);
 }
 
-int conn_transport_open(juice_agent_t *agent, const udp_socket_config_t *config) {
-	return agent_transport_open(agent, config);
+int conn_transport_open(juice_agent_t *agent) {
+	return agent_transport_open(agent);
 }
 
 int conn_transport_ready(const juice_agent_t *agent) {

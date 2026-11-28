@@ -269,6 +269,7 @@ static int test_tcp_domain_connect(void) {
 	socks5_t *proxy = NULL;
 	socks5_tcp_t *session = NULL;
 	socket_t sock = INVALID_SOCKET;
+	socket_t udp_sock = INVALID_SOCKET;
 	udp_socket_config_t udp_config = {"127.0.0.1", 0, 0};
 	struct sockaddr_in addr = {0};
 	socklen_t addrlen = sizeof(addr);
@@ -287,11 +288,13 @@ static int test_tcp_domain_connect(void) {
 	wsa_started = true;
 #endif
 	fixture.relay = udp_create_socket(&udp_config);
+	udp_sock = udp_create_socket(&udp_config);
 	fixture.listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 	addr.sin_family = AF_INET;
 	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
-	if (fixture.relay == INVALID_SOCKET || fixture.listener == INVALID_SOCKET ||
+	if (fixture.relay == INVALID_SOCKET || udp_sock == INVALID_SOCKET ||
+	    fixture.listener == INVALID_SOCKET ||
 	    bind(fixture.listener, (const struct sockaddr *)&addr, sizeof(addr)) ||
 	    getsockname(fixture.listener, (struct sockaddr *)&addr, &addrlen) ||
 	    listen(fixture.listener, 2))
@@ -301,7 +304,7 @@ static int test_tcp_domain_connect(void) {
 	started = true;
 
 	proxy = socks5_create("127.0.0.1", ntohs(addr.sin_port), NULL, NULL, true);
-	if (!proxy || socks5_open(proxy, &udp_config))
+	if (!proxy || socks5_open(proxy))
 		goto done;
 
 	deadline = current_timestamp() + 5000;
@@ -309,7 +312,7 @@ static int test_tcp_domain_connect(void) {
 		struct pollfd pfd;
 		socks5_poll_prepare(proxy, &pfd);
 		int ready = poll(&pfd, 1, 50);
-		if (ready < 0 || socks5_poll_process(proxy, &pfd) < 0)
+		if (ready < 0 || socks5_poll_process(proxy, udp_sock, &pfd) < 0)
 			goto done;
 	}
 	if (socks5_open_status(proxy) != 1)
@@ -347,6 +350,8 @@ done:
 	socks5_destroy(proxy);
 	if (fixture.listener != INVALID_SOCKET)
 		closesocket(fixture.listener);
+	if (udp_sock != INVALID_SOCKET)
+		closesocket(udp_sock);
 	if (fixture.relay != INVALID_SOCKET)
 		closesocket(fixture.relay);
 #ifdef _WIN32

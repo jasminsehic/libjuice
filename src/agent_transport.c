@@ -18,18 +18,17 @@
 typedef struct agent_transport_ops {
 	void (*destroy)(void *impl);
 	bool (*resolve_hostnames)(const void *impl);
-	int (*open)(void *impl, const udp_socket_config_t *config);
+	int (*open)(void *impl);
 	int (*ready)(const void *impl);
 	void (*close)(void *impl);
 	int (*get_server)(void *impl, addr_record_t *server);
-	socket_t (*udp_socket)(void *impl);
 	int (*poll_prepare)(void *impl, struct pollfd *pfd);
-	int (*poll_process)(void *impl, const struct pollfd *pfd);
+	int (*poll_process)(void *impl, socket_t udp_sock, const struct pollfd *pfd);
 	timestamp_t (*deadline)(const void *impl);
-	int (*send)(void *impl, const addr_record_t *dst, const char *data, size_t size);
-	int (*send_domain)(void *impl, const char *host, uint16_t port,
+	int (*send)(void *impl, socket_t udp_sock, const addr_record_t *dst, const char *data, size_t size);
+	int (*send_domain)(void *impl, socket_t udp_sock, const char *host, uint16_t port,
 	                   const char *data, size_t size);
-	int (*recv)(void *impl, char *buffer, size_t size, addr_record_t *src);
+	int (*recv)(void *impl, socket_t udp_sock, char *buffer, size_t size, addr_record_t *src);
 	void *(*tcp_start)(void *impl, const addr_record_t *dst, const char *hostname,
 	                   uint16_t port, socket_t *sock);
 	short (*tcp_events)(const void *session);
@@ -56,8 +55,8 @@ static bool socks5_transport_resolve_hostnames(const void *impl) {
 	return socks5_proxy_hostnames((const socks5_t *)impl);
 }
 
-static int socks5_transport_open(void *impl, const udp_socket_config_t *config) {
-	return socks5_open((socks5_t *)impl, config);
+static int socks5_transport_open(void *impl) {
+	return socks5_open((socks5_t *)impl);
 }
 
 static int socks5_transport_ready(const void *impl) {
@@ -72,34 +71,30 @@ static int socks5_transport_get_server(void *impl, addr_record_t *server) {
 	return socks5_get_server((socks5_t *)impl, server);
 }
 
-static socket_t socks5_transport_udp_socket(void *impl) {
-	return socks5_udp_socket((socks5_t *)impl);
-}
-
 static int socks5_transport_poll_prepare(void *impl, struct pollfd *pfd) {
 	return socks5_poll_prepare((socks5_t *)impl, pfd);
 }
 
-static int socks5_transport_poll_process(void *impl, const struct pollfd *pfd) {
-	return socks5_poll_process((socks5_t *)impl, pfd);
+static int socks5_transport_poll_process(void *impl, socket_t udp_sock, const struct pollfd *pfd) {
+	return socks5_poll_process((socks5_t *)impl, udp_sock, pfd);
 }
 
 static timestamp_t socks5_transport_deadline(const void *impl) {
 	return socks5_open_deadline((const socks5_t *)impl);
 }
 
-static int socks5_transport_send(void *impl, const addr_record_t *dst,
+static int socks5_transport_send(void *impl, socket_t udp_sock, const addr_record_t *dst,
                                  const char *data, size_t size) {
-	return socks5_send((socks5_t *)impl, dst, data, size);
+	return socks5_send((socks5_t *)impl, udp_sock, dst, data, size);
 }
 
-static int socks5_transport_send_domain(void *impl, const char *host, uint16_t port,
+static int socks5_transport_send_domain(void *impl, socket_t udp_sock, const char *host, uint16_t port,
                                         const char *data, size_t size) {
-	return socks5_send_domain((socks5_t *)impl, host, port, data, size);
+	return socks5_send_domain((socks5_t *)impl, udp_sock, host, port, data, size);
 }
 
-static int socks5_transport_recv(void *impl, char *buffer, size_t size, addr_record_t *src) {
-	return socks5_recv((socks5_t *)impl, buffer, size, src);
+static int socks5_transport_recv(void *impl, socket_t udp_sock, char *buffer, size_t size, addr_record_t *src) {
+	return socks5_recv((socks5_t *)impl, udp_sock, buffer, size, src);
 }
 
 static void *socks5_transport_tcp_start(void *impl, const addr_record_t *dst,
@@ -130,7 +125,6 @@ static const agent_transport_ops_t socks5_transport_ops = {
 	socks5_transport_ready,
 	socks5_transport_close,
 	socks5_transport_get_server,
-	socks5_transport_udp_socket,
 	socks5_transport_poll_prepare,
 	socks5_transport_poll_process,
 	socks5_transport_deadline,
@@ -182,9 +176,9 @@ bool agent_transport_resolve_hostnames_enabled(const juice_agent_t *agent) {
 	return transport && transport->ops->resolve_hostnames(transport->impl);
 }
 
-int agent_transport_open(juice_agent_t *agent, const udp_socket_config_t *config) {
+int agent_transport_open(juice_agent_t *agent) {
 	agent_transport_t *transport = agent->conn_transport;
-	return transport ? transport->ops->open(transport->impl, config) : 0;
+	return transport ? transport->ops->open(transport->impl) : 0;
 }
 
 int agent_transport_ready(const juice_agent_t *agent) {
@@ -203,19 +197,14 @@ int agent_transport_get_server(juice_agent_t *agent, addr_record_t *server) {
 	return transport ? transport->ops->get_server(transport->impl, server) : -1;
 }
 
-socket_t agent_transport_udp_socket(juice_agent_t *agent, socket_t direct_socket) {
-	agent_transport_t *transport = agent->conn_transport;
-	return transport ? transport->ops->udp_socket(transport->impl) : direct_socket;
-}
-
 int agent_transport_poll_prepare(juice_agent_t *agent, struct pollfd *pfd) {
 	agent_transport_t *transport = agent->conn_transport;
 	return transport ? transport->ops->poll_prepare(transport->impl, pfd) : 0;
 }
 
-int agent_transport_poll_process(juice_agent_t *agent, const struct pollfd *pfd) {
+int agent_transport_poll_process(juice_agent_t *agent, socket_t udp_sock, const struct pollfd *pfd) {
 	agent_transport_t *transport = agent->conn_transport;
-	return transport ? transport->ops->poll_process(transport->impl, pfd) : 0;
+	return transport ? transport->ops->poll_process(transport->impl, udp_sock, pfd) : 0;
 }
 
 timestamp_t agent_transport_deadline(const juice_agent_t *agent) {
@@ -223,31 +212,31 @@ timestamp_t agent_transport_deadline(const juice_agent_t *agent) {
 	return transport ? transport->ops->deadline(transport->impl) : 0;
 }
 
-int agent_transport_send(juice_agent_t *agent, socket_t direct_socket,
+int agent_transport_send(juice_agent_t *agent, socket_t udp_sock,
                          const addr_record_t *dst, const char *data, size_t size) {
 	agent_transport_t *transport = agent->conn_transport;
 	if (transport)
-		return transport->ops->send(transport->impl, dst, data, size);
+		return transport->ops->send(transport->impl, udp_sock, dst, data, size);
 
-	int ret = udp_sendto(direct_socket, data, size, dst);
+	int ret = udp_sendto(udp_sock, data, size, dst);
 	return ret < 0 ? -sockerrno : ret;
 }
 
-int agent_transport_send_domain(juice_agent_t *agent, const char *host, uint16_t port,
+int agent_transport_send_domain(juice_agent_t *agent, socket_t udp_sock, const char *host, uint16_t port,
                                 const char *data, size_t size) {
 	agent_transport_t *transport = agent->conn_transport;
-	return transport ? transport->ops->send_domain(transport->impl, host, port, data, size) : -1;
+	return transport ? transport->ops->send_domain(transport->impl, udp_sock, host, port, data, size) : -1;
 }
 
-int agent_transport_recv(juice_agent_t *agent, socket_t direct_socket, char *buffer,
+int agent_transport_recv(juice_agent_t *agent, socket_t udp_sock, char *buffer,
                          size_t size, addr_record_t *src) {
 	agent_transport_t *transport = agent->conn_transport;
 	if (transport)
-		return transport->ops->recv(transport->impl, buffer, size, src);
+		return transport->ops->recv(transport->impl, udp_sock, buffer, size, src);
 
 	int len;
 	do {
-		len = udp_recvfrom(direct_socket, buffer, size, src);
+		len = udp_recvfrom(udp_sock, buffer, size, src);
 	} while (len == 0);
 	if (len < 0)
 		return -sockerrno;

@@ -32,7 +32,6 @@ struct socks5 {
 	uint16_t port;
 	bool proxy_hostnames;
 	socket_t control_sock;
-	socket_t udp_sock;
 	addr_record_t relay;
 	addr_record_t server;
 	addr_record_t servers[8];
@@ -79,7 +78,6 @@ socks5_t *socks5_create(const char *host, uint16_t port, const char *username,
 			strcpy(proxy->password, password);
 	}
 	proxy->control_sock = INVALID_SOCKET;
-	proxy->udp_sock = INVALID_SOCKET;
 	return proxy;
 }
 
@@ -190,7 +188,7 @@ static int socks5_udp_retry(socks5_t *proxy) {
 	return socks5_udp_start_attempt(proxy);
 }
 
-static int socks5_udp_finish(socks5_t *proxy) {
+static int socks5_udp_finish(socks5_t *proxy, socket_t udp_sock) {
 	unsigned char *buffer = proxy->buffer;
 	size_t length = proxy->expected;
 	if (buffer[3] == 3) {
@@ -218,12 +216,11 @@ static int socks5_udp_finish(socks5_t *proxy) {
 		addr_set_port((struct sockaddr *)&proxy->relay.addr, port);
 	}
 	addr_record_t relay = proxy->relay, local;
-	if (udp_get_bound_addr(proxy->udp_sock, &local))
+	if (udp_get_bound_addr(udp_sock, &local))
 		return -1;
 	if (local.addr.ss_family == AF_INET6)
 		addr_map_inet6_v4mapped(&relay.addr, &relay.len);
-	if (connect(proxy->udp_sock, (const struct sockaddr *)&relay.addr, relay.len))
-		return -1;
+	proxy->relay = relay;
 
 	proxy->server = proxy->servers[proxy->server_index];
 	proxy->server.socktype = SOCK_STREAM;
@@ -232,7 +229,7 @@ static int socks5_udp_finish(socks5_t *proxy) {
 	return 0;
 }
 
-int socks5_open(socks5_t *proxy, const udp_socket_config_t *config) {
+int socks5_open(socks5_t *proxy) {
 	if (proxy->proxy_hostnames && !addr_is_numeric_hostname(proxy->host))
 		return -1;
 	char service[8];
@@ -242,9 +239,6 @@ int socks5_open(socks5_t *proxy, const udp_socket_config_t *config) {
 		return -1;
 	if (proxy->servers_count > 8)
 		proxy->servers_count = 8;
-	proxy->udp_sock = udp_create_socket(config);
-	if (proxy->udp_sock == INVALID_SOCKET)
-		return -1;
 	proxy->server_index = 0;
 	proxy->deadline = current_timestamp() + SOCKS5_TIMEOUT;
 	atomic_store(&proxy->open_status, 0);
@@ -415,13 +409,13 @@ static short socks5_udp_events(const socks5_t *proxy) {
 }
 
 int socks5_poll_prepare(socks5_t *proxy, struct pollfd *pfd) {
-	pfd->fd = proxy->control_sock != INVALID_SOCKET ? proxy->control_sock : proxy->udp_sock;
+	pfd->fd = proxy->control_sock;
 	pfd->events = socks5_open_status(proxy) == 1 ? POLLIN : socks5_udp_events(proxy);
 	pfd->revents = 0;
 	return 1;
 }
 
-int socks5_poll_process(socks5_t *proxy, const struct pollfd *pfd) {
+int socks5_poll_process(socks5_t *proxy, socket_t udp_sock, const struct pollfd *pfd) {
 	int status = socks5_open_status(proxy);
 	if (status < 0)
 		return -1;
@@ -551,15 +545,11 @@ int socks5_poll_process(socks5_t *proxy, const struct pollfd *pfd) {
 			}
 			if (proxy->offset < proxy->expected)
 				return 0;
-			if (socks5_udp_finish(proxy))
+			if (socks5_udp_finish(proxy, udp_sock))
 				return socks5_udp_retry(proxy);
 			return 0;
 		}
 	}
-}
-
-socket_t socks5_udp_socket(socks5_t *proxy) {
-	return proxy->udp_sock;
 }
 
 bool socks5_proxy_hostnames(const socks5_t *proxy) {
@@ -577,15 +567,11 @@ void socks5_close(socks5_t *proxy) {
 		closesocket(proxy->control_sock);
 		proxy->control_sock = INVALID_SOCKET;
 	}
-	if (proxy->udp_sock != INVALID_SOCKET) {
-		closesocket(proxy->udp_sock);
-		proxy->udp_sock = INVALID_SOCKET;
-	}
 }
 
-static int socks5_send_to(socks5_t *proxy, const addr_record_t *dst, const char *host,
+static int socks5_send_to(socks5_t *proxy, socket_t udp_sock, const addr_record_t *dst, const char *host,
                          uint16_t port, const char *data, size_t size) {
-	if (proxy->control_sock == INVALID_SOCKET || proxy->udp_sock == INVALID_SOCKET ||
+	if (proxy->control_sock == INVALID_SOCKET || udp_sock == INVALID_SOCKET ||
 	    (!host && (!dst || dst->socktype != SOCK_DGRAM)))
 		return -1;
 	unsigned char header[SOCKS5_MAX_HEADER] = {0};
@@ -607,7 +593,7 @@ static int socks5_send_to(socks5_t *proxy, const addr_record_t *dst, const char 
 	memcpy(packet, header, header_size);
 	if (size)
 		memcpy(packet + header_size, data, size);
-	int ret = send(proxy->udp_sock, (const char *)packet, (int)(size + header_size), 0);
+	int ret = udp_sendto(udp_sock, (const char *)packet, size + header_size, &proxy->relay);
 	if (ret < 0)
 		ret = -sockerrno;
 	else if ((size_t)ret == size + header_size)
@@ -619,19 +605,19 @@ static int socks5_send_to(socks5_t *proxy, const addr_record_t *dst, const char 
 	return ret;
 }
 
-int socks5_send(socks5_t *proxy, const addr_record_t *dst, const char *data, size_t size) {
-	return socks5_send_to(proxy, dst, NULL, 0, data, size);
+int socks5_send(socks5_t *proxy, socket_t udp_sock, const addr_record_t *dst, const char *data, size_t size) {
+	return socks5_send_to(proxy, udp_sock, dst, NULL, 0, data, size);
 }
 
-int socks5_send_domain(socks5_t *proxy, const char *host, uint16_t port, const char *data,
+int socks5_send_domain(socks5_t *proxy, socket_t udp_sock, const char *host, uint16_t port, const char *data,
                       size_t size) {
-	return socks5_send_to(proxy, NULL, host, port, data, size);
+	return socks5_send_to(proxy, udp_sock, NULL, host, port, data, size);
 }
 
-int socks5_recv(socks5_t *proxy, char *buffer, size_t size, addr_record_t *src) {
+int socks5_recv(socks5_t *proxy, socket_t udp_sock, char *buffer, size_t size, addr_record_t *src) {
 	unsigned char packet[4096 + SOCKS5_MAX_HEADER + 1];
 	addr_record_t outer;
-	int ret = udp_recvfrom(proxy->udp_sock, (char *)packet, sizeof(packet), &outer);
+	int ret = udp_recvfrom(udp_sock, (char *)packet, sizeof(packet), &outer);
 	if (ret < 0) {
 		int err = sockerrno;
 		return err == SEMSGSIZE ? 0 : -err;

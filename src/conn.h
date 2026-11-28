@@ -68,7 +68,7 @@ int conn_set_proxy(juice_agent_t *agent, const juice_socks5_proxy_t *config);
 void conn_transport_destroy(juice_agent_t *agent);
 bool conn_transport_enabled(const juice_agent_t *agent);
 bool conn_transport_resolve_hostnames(const juice_agent_t *agent);
-int conn_transport_open(juice_agent_t *agent, const udp_socket_config_t *config);
+int conn_transport_open(juice_agent_t *agent);
 int conn_transport_ready(const juice_agent_t *agent);
 void conn_transport_close(juice_agent_t *agent);
 int conn_transport_get_server(juice_agent_t *agent, addr_record_t *server);

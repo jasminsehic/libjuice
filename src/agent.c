@@ -228,7 +228,7 @@ int agent_gather_candidates(juice_agent_t *agent) {
 	socket_config.port_begin = agent->config.local_port_range_begin;
 	socket_config.port_end = agent->config.local_port_range_end;
 
-	if (conn_transport_open(agent, &socket_config) < 0) {
+	if (conn_transport_enabled(agent) && conn_transport_open(agent) < 0) {
 		JLOG_ERROR("SOCKS5 UDP association failed");
 		agent_change_state(agent, JUICE_STATE_FAILED);
 		return -1;
