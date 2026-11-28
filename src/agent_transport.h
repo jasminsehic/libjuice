@@ -39,7 +39,7 @@ int agent_transport_recv(juice_agent_t *agent, socket_t udp_sock, char *buffer,
                          size_t size, addr_record_t *src);
 void *agent_transport_tcp_start(juice_agent_t *agent, const addr_record_t *dst,
                                 const char *hostname, uint16_t port, socket_t *sock);
-short agent_transport_tcp_events(const void *session);
+unsigned int agent_transport_tcp_events(const void *session);
 timestamp_t agent_transport_tcp_deadline(const void *session);
 int agent_transport_tcp_process(void *session, socket_t sock, unsigned int events);
 void agent_transport_tcp_destroy(void *session);
