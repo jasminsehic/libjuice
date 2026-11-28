@@ -7,6 +7,7 @@
  */
 
 #include "agent.h"
+#include "socks5.h"
 #include "ice.h"
 #include "juice.h"
 #include "log.h"
@@ -188,6 +189,10 @@ void agent_destroy(juice_agent_t *agent) {
 	}
 	free(agent->config.turn_servers);
 	free((void *)agent->config.bind_address);
+	if (agent->proxy) {
+		socks5_close(agent->proxy);
+		free(agent->proxy);
+	}
 	free(agent);
 
 #ifdef _WIN32
@@ -2770,6 +2775,37 @@ int agent_set_ice_tcp_mode(juice_agent_t *agent, juice_ice_tcp_mode_t ice_tcp_mo
 	}
 
 	agent->ice_tcp_mode = ice_tcp_mode;
+	return JUICE_ERR_SUCCESS;
+}
+
+int agent_set_socks5_proxy(juice_agent_t *agent, const juice_socks5_proxy_t *config) {
+	if (agent->state != JUICE_STATE_DISCONNECTED || agent->conn_impl ||
+	    agent->candidate_pairs_count || *agent->remote.ice_ufrag)
+		return JUICE_ERR_FAILED;
+	if (agent->config.concurrency_mode != JUICE_CONCURRENCY_MODE_POLL)
+		return JUICE_ERR_INVALID;
+	if (!config->host || !*config->host || strlen(config->host) > 255 || !config->port ||
+	    !!config->username != !!config->password ||
+	    (config->username && (!*config->username || !*config->password ||
+	                         strlen(config->username) > 255 || strlen(config->password) > 255)))
+		return JUICE_ERR_INVALID;
+	socks5_t *proxy = calloc(1, sizeof(*proxy));
+	if (!proxy)
+		return JUICE_ERR_FAILED;
+	strcpy(proxy->host, config->host);
+	proxy->port = config->port;
+	proxy->proxy_hostnames = config->proxy_hostnames;
+	if (config->username) {
+		strcpy(proxy->username, config->username);
+		strcpy(proxy->password, config->password);
+	}
+	proxy->control_sock = INVALID_SOCKET;
+	proxy->udp_sock = INVALID_SOCKET;
+	if (agent->proxy) {
+		socks5_close(agent->proxy);
+		free(agent->proxy);
+	}
+	agent->proxy = proxy;
 	return JUICE_ERR_SUCCESS;
 }
 
