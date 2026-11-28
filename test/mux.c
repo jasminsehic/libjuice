@@ -62,8 +62,8 @@ int test_mux() {
 	juice_config_t config2;
 	memset(&config2, 0, sizeof(config2));
 	config2.concurrency_mode = JUICE_CONCURRENCY_MODE_MUX;
-	config2.local_port_range_begin = 60000;
-	config2.local_port_range_end = 60000;
+	config2.local_port_range_begin = 0;
+	config2.local_port_range_end = 0;
 	config2.cb_state_changed = on_state_changed2;
 	config2.cb_candidate = on_candidate2;
 	config2.cb_gathering_done = on_gathering_done2;
@@ -128,6 +128,7 @@ int test_mux() {
 	// Retrieve addresses
 	char localAddr[JUICE_MAX_ADDRESS_STRING_LEN];
 	char remoteAddr[JUICE_MAX_ADDRESS_STRING_LEN];
+	char muxAddr[JUICE_MAX_ADDRESS_STRING_LEN] = {0};
 	if (success &= (juice_get_selected_addresses(agent1, localAddr, JUICE_MAX_ADDRESS_STRING_LEN,
 	                                             remoteAddr, JUICE_MAX_ADDRESS_STRING_LEN) == 0)) {
 		printf("Local address  1: %s\n", localAddr);
