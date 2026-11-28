@@ -189,7 +189,7 @@ void agent_destroy(juice_agent_t *agent) {
 	}
 	free(agent->config.turn_servers);
 	free((void *)agent->config.bind_address);
-	conn_proxy_destroy(agent);
+	conn_transport_destroy(agent);
 	free(agent);
 
 #ifdef _WIN32
@@ -207,7 +207,7 @@ static thread_return_t THREAD_CALL resolver_thread_entry(void *arg) {
 
 int agent_gather_candidates(juice_agent_t *agent) {
 	JLOG_VERBOSE("Gathering candidates");
-	if (conn_proxy_enabled(agent) && agent->state == JUICE_STATE_FAILED)
+	if (conn_transport_enabled(agent) && agent->state == JUICE_STATE_FAILED)
 		return -1;
 
 	if (agent->conn_impl) {
@@ -228,7 +228,7 @@ int agent_gather_candidates(juice_agent_t *agent) {
 	socket_config.port_begin = agent->config.local_port_range_begin;
 	socket_config.port_end = agent->config.local_port_range_end;
 
-	if (conn_proxy_open(agent, &socket_config) < 0) {
+	if (conn_transport_open(agent, &socket_config) < 0) {
 		JLOG_ERROR("SOCKS5 UDP association failed");
 		agent_change_state(agent, JUICE_STATE_FAILED);
 		return -1;
@@ -236,27 +236,27 @@ int agent_gather_candidates(juice_agent_t *agent) {
 
 	if (conn_create(agent, &socket_config)) {
 		JLOG_FATAL("Connection creation for agent failed");
-		if (conn_proxy_enabled(agent)) {
-			conn_proxy_close(agent);
+		if (conn_transport_enabled(agent)) {
+			conn_transport_close(agent);
 			agent_change_state(agent, JUICE_STATE_FAILED);
 		}
 		return -1;
 	}
 
 	addr_record_t records[ICE_MAX_CANDIDATES_COUNT - 1];
-	int records_count = conn_proxy_enabled(agent) ? 0 : conn_get_addrs(agent, records, ICE_MAX_CANDIDATES_COUNT - 1);
+	int records_count = conn_transport_enabled(agent) ? 0 : conn_get_addrs(agent, records, ICE_MAX_CANDIDATES_COUNT - 1);
 	addr_record_t proxy_server;
-	bool has_proxy_server = conn_proxy_get_server(agent, &proxy_server) == 0;
+	bool has_proxy_server = conn_transport_get_server(agent, &proxy_server) == 0;
 	if (records_count < 0) {
 		JLOG_ERROR("Failed to gather local host candidates");
 		records_count = 0;
-	} else if (records_count == 0 && !conn_proxy_enabled(agent)) {
+	} else if (records_count == 0 && !conn_transport_enabled(agent)) {
 		JLOG_WARN("No local host candidates gathered");
 	} else if (records_count > ICE_MAX_CANDIDATES_COUNT - 1)
 		records_count = ICE_MAX_CANDIDATES_COUNT - 1;
 
 	conn_lock(agent);
-	if (conn_proxy_enabled(agent) && agent->state == JUICE_STATE_FAILED) {
+	if (conn_transport_enabled(agent) && agent->state == JUICE_STATE_FAILED) {
 		conn_unlock(agent);
 		return -1;
 	}
@@ -331,7 +331,7 @@ int agent_gather_candidates(juice_agent_t *agent) {
 	conn_unlock(agent);
 	conn_interrupt(agent);
 
-	if (!conn_proxy_hostnames(agent) &&
+	if (!conn_transport_resolve_hostnames(agent) &&
 	    agent_transport_has_nonnumeric_server_hostnames(&agent->config)) {
 		// Resolve server hostnames in a separate thread as it may block
 		JLOG_DEBUG("Starting resolver thread for servers");
@@ -353,7 +353,7 @@ int agent_gather_candidates(juice_agent_t *agent) {
 
 int agent_resolve_servers(juice_agent_t *agent) {
 	conn_lock(agent);
-	if (conn_proxy_enabled(agent) && agent->state == JUICE_STATE_FAILED) {
+	if (conn_transport_enabled(agent) && agent->state == JUICE_STATE_FAILED) {
 		conn_unlock(agent);
 		return -1;
 	}
@@ -389,7 +389,7 @@ int agent_resolve_servers(juice_agent_t *agent) {
 			    agent_transport_resolve_server(agent, turn_server->host, service, records, DEFAULT_MAX_RECORDS_COUNT);
 
 			conn_lock(agent);
-			if (conn_proxy_enabled(agent) && agent->state == JUICE_STATE_FAILED) {
+			if (conn_transport_enabled(agent) && agent->state == JUICE_STATE_FAILED) {
 				conn_unlock(agent);
 				return -1;
 			}
@@ -488,7 +488,7 @@ int agent_resolve_servers(juice_agent_t *agent) {
 		                   MAX_STUN_SERVER_RECORDS_COUNT);
 
 		conn_lock(agent);
-		if (conn_proxy_enabled(agent) && agent->state == JUICE_STATE_FAILED) {
+		if (conn_transport_enabled(agent) && agent->state == JUICE_STATE_FAILED) {
 			conn_unlock(agent);
 			return -1;
 		}
@@ -905,7 +905,7 @@ void agent_register_entry_for_candidate_pair(juice_agent_t *agent, ice_candidate
 	entry->pair = pair;
 	entry->record = pair->remote->resolved;
 	entry->relay_entry = relay_entry;
-	if (conn_proxy_hostnames(agent) && !entry->record.len &&
+	if (conn_transport_resolve_hostnames(agent) && !entry->record.len &&
 	    pair->remote->transport == ICE_CANDIDATE_TRANSPORT_UDP &&
 	    !addr_is_numeric_hostname(pair->remote->hostname)) {
 		char *end = NULL;
@@ -2490,7 +2490,7 @@ int agent_add_candidate_pair(juice_agent_t *agent, ice_candidate_t *local, // lo
 
 	// TURN CreatePermission requires a numeric peer IP address. SOCKS5 domain-name
 	// forwarding cannot resolve the peer address embedded in a TURN request.
-	if (conn_proxy_hostnames(agent) && local &&
+	if (conn_transport_resolve_hostnames(agent) && local &&
 	    local->type == ICE_CANDIDATE_TYPE_RELAYED && !remote->resolved.len &&
 	    !addr_is_numeric_hostname(remote->hostname)) {
 		JLOG_INFO("Ignoring unresolved remote hostname for TURN-relayed candidate pair");
@@ -2869,7 +2869,7 @@ int agent_set_socks5_proxy(juice_agent_t *agent, const juice_socks5_proxy_t *con
 }
 
 void agent_translate_host_candidate_entry(juice_agent_t *agent, agent_stun_entry_t *entry) {
-	if (conn_proxy_enabled(agent) || !entry->pair || entry->pair->remote->type != ICE_CANDIDATE_TYPE_HOST)
+	if (conn_transport_enabled(agent) || !entry->pair || entry->pair->remote->type != ICE_CANDIDATE_TYPE_HOST)
 		return;
 
 #if defined(JUICE_ENABLE_LOCAL_ADDRESS_TRANSLATION) && JUICE_ENABLE_LOCAL_ADDRESS_TRANSLATION
