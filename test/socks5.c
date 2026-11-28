@@ -148,10 +148,12 @@ static int test_refused(void) {
 	ret = 0;
 
 done:
+	if (refused != INVALID_SOCKET) {
+		closesocket(refused);
+		refused = INVALID_SOCKET;
+	}
 	if (started)
 		thread_join(thread, NULL);
-	if (refused != INVALID_SOCKET)
-		closesocket(refused);
 	juice_destroy(agent);
 	return ret;
 }
