@@ -10,6 +10,7 @@
 #include "agent.h"
 #include "log.h"
 #include "socket.h"
+#include "socks5.h"
 #include "tcp.h"
 #include "thread.h"
 #include "udp.h"
@@ -18,6 +19,58 @@
 #include <string.h>
 
 #define BUFFER_SIZE 4096
+
+int conn_poll_proxy_set(juice_agent_t *agent, const juice_socks5_proxy_t *config) {
+	socks5_t *proxy = calloc(1, sizeof(*proxy));
+	if (!proxy)
+		return JUICE_ERR_FAILED;
+
+	strcpy(proxy->host, config->host);
+	proxy->port = config->port;
+	proxy->proxy_hostnames = config->proxy_hostnames;
+	if (config->username) {
+		strcpy(proxy->username, config->username);
+		strcpy(proxy->password, config->password);
+	}
+	proxy->control_sock = INVALID_SOCKET;
+	proxy->udp_sock = INVALID_SOCKET;
+	if (agent->proxy) {
+		socks5_close(agent->proxy);
+		free(agent->proxy);
+	}
+	agent->proxy = proxy;
+	return JUICE_ERR_SUCCESS;
+}
+
+void conn_poll_proxy_destroy(juice_agent_t *agent) {
+	if (!agent->proxy)
+		return;
+	socks5_close(agent->proxy);
+	free(agent->proxy);
+	agent->proxy = NULL;
+}
+
+bool conn_poll_proxy_enabled(const juice_agent_t *agent) {
+	return agent->proxy != NULL;
+}
+
+bool conn_poll_proxy_hostnames(const juice_agent_t *agent) {
+	return agent->proxy && socks5_proxy_hostnames(agent->proxy);
+}
+
+int conn_poll_proxy_open(juice_agent_t *agent, const udp_socket_config_t *config) {
+	return agent->proxy ? socks5_open(agent->proxy, config) : 0;
+}
+
+void conn_poll_proxy_close(juice_agent_t *agent) {
+	if (agent->proxy)
+		socks5_close(agent->proxy);
+}
+
+int conn_poll_proxy_get_server(juice_agent_t *agent, addr_record_t *server) {
+	return agent->proxy ? socks5_get_server(agent->proxy, server) : -1;
+}
+
 
 typedef struct registry_impl {
 	thread_t thread;
@@ -206,7 +259,7 @@ int conn_poll_prepare(conn_registry_t *registry, pfds_record_t *pfds, timestamp_
 
 		if (agent->proxy) {
 			struct pollfd *proxy_pfd = pfds->pfds + i++;
-			proxy_pfd->fd = agent->proxy->control_sock;
+			proxy_pfd->fd = socks5_control_socket(agent->proxy);
 			proxy_pfd->events = POLLIN;
 		}
 
@@ -511,7 +564,7 @@ int conn_poll_process(conn_registry_t *registry, pfds_record_t *pfds) {
 
 		if (agent->proxy) {
 			struct pollfd *proxy_pfd = pfds->pfds + i++;
-			if (proxy_pfd->fd != agent->proxy->control_sock || i >= pfds->size)
+			if (proxy_pfd->fd != socks5_control_socket(agent->proxy) || i >= pfds->size)
 				break;
 			if (proxy_pfd->revents) {
 				JLOG_WARN("SOCKS5 control connection lost");
@@ -599,7 +652,7 @@ int conn_poll_init(juice_agent_t *agent, conn_registry_t *registry, udp_socket_c
 		return -1;
 	}
 
-	conn_impl->udp_sock = agent->proxy ? agent->proxy->udp_sock : udp_create_socket(config);
+	conn_impl->udp_sock = agent->proxy ? socks5_udp_socket(agent->proxy) : udp_create_socket(config);
 	if (conn_impl->udp_sock == INVALID_SOCKET) {
 		JLOG_ERROR("UDP socket creation failed");
 		free(conn_impl);
@@ -692,7 +745,7 @@ int conn_poll_send(juice_agent_t *agent, const addr_record_t *dst, const char *d
 			// another datagram is buffered, drop
 			ret = -SEAGAIN;
 		}
-	} else if (agent->proxy && agent->proxy->udp_sock == INVALID_SOCKET) {
+	} else if (agent->proxy && socks5_udp_socket(agent->proxy) == INVALID_SOCKET) {
 		ret = -1;
 	} else {
 		if (conn_impl->send_ds >= 0 && conn_impl->send_ds != ds) {

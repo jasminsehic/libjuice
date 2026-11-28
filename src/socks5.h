@@ -44,6 +44,10 @@ short socks5_tcp_events(const socks5_tcp_state_t *state);
 int socks5_tcp_process(socks5_t *proxy, socket_t sock, const addr_record_t *dst,
                        socks5_tcp_state_t *state, short events);
 void socks5_close(socks5_t *proxy);
+socket_t socks5_control_socket(socks5_t *proxy);
+socket_t socks5_udp_socket(socks5_t *proxy);
+bool socks5_proxy_hostnames(socks5_t *proxy);
+int socks5_get_server(socks5_t *proxy, addr_record_t *server);
 int socks5_send(socks5_t *proxy, const addr_record_t *dst, const char *data, size_t size);
 int socks5_send_domain(socks5_t *proxy, const char *host, uint16_t port, const char *data, size_t size);
 int socks5_encode_domain(const char *host, uint16_t port, unsigned char *buffer, size_t size);

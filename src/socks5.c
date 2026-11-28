@@ -342,6 +342,24 @@ int socks5_open(socks5_t *proxy, const udp_socket_config_t *config) {
 	return -1;
 }
 
+socket_t socks5_control_socket(socks5_t *proxy) {
+	return proxy->control_sock;
+}
+
+socket_t socks5_udp_socket(socks5_t *proxy) {
+	return proxy->udp_sock;
+}
+
+bool socks5_proxy_hostnames(socks5_t *proxy) {
+	return proxy->proxy_hostnames;
+}
+int socks5_get_server(socks5_t *proxy, addr_record_t *server) {
+	if (!proxy->server.len)
+		return -1;
+	*server = proxy->server;
+	return 0;
+}
+
 void socks5_close(socks5_t *proxy) {
 	if (proxy->control_sock != INVALID_SOCKET) {
 		closesocket(proxy->control_sock);

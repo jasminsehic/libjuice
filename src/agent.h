@@ -14,7 +14,6 @@
 #include "ice.h"
 #include "juice.h"
 #include "stun.h"
-#include "socks5.h"
 #include "tcp.h"
 #include "thread.h"
 #include "timestamp.h"
@@ -22,6 +21,8 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+
+struct socks5;
 
 // RFC 8445: Agents MUST NOT use an RTO value smaller than 500 ms.
 #define MIN_STUN_RETRANSMISSION_TIMEOUT 500 // msecs
@@ -133,7 +134,7 @@ struct juice_agent {
 	juice_state_t state;
 	agent_mode_t mode;
 	juice_ice_tcp_mode_t ice_tcp_mode;
-	socks5_t *proxy;
+	struct socks5 *proxy;
 
 	ice_description_t local;
 	ice_description_t remote;
