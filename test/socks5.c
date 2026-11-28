@@ -510,6 +510,7 @@ static bool connected(juice_agent_t *agent) {
 }
 
 typedef struct test_connection_options {
+	juice_concurrency_mode_t concurrency_mode;
 	bool turn;
 	bool remote_dns;
 	bool reject_domain;
@@ -567,6 +568,7 @@ static int test_connection(const test_connection_options_t *options) {
 	                                  fixture.port};
 	juice_config_t config = {0};
 	config.bind_address = "127.0.0.1";
+	config.concurrency_mode = options->concurrency_mode;
 	config.cb_candidate = on_candidate;
 	config.cb_gathering_done = on_gathered;
 	config.cb_recv = on_recv;
@@ -579,6 +581,7 @@ static int test_connection(const test_connection_options_t *options) {
 		config.stun_server_port = fixture.port;
 	}
 	a = juice_create(&config);
+	config.concurrency_mode = JUICE_CONCURRENCY_MODE_POLL;
 	config.stun_server_host = NULL;
 	config.turn_servers = NULL;
 	config.turn_servers_count = 0;
@@ -678,6 +681,7 @@ int test_socks5_udp(void) {
 #ifndef NO_SERVER
 	if (test_tcp_domain_connect() ||
 	    test_connection(&(test_connection_options_t){.turn = false}) ||
+	    test_connection(&(test_connection_options_t){.concurrency_mode = JUICE_CONCURRENCY_MODE_THREAD}) ||
 	    test_connection(&(test_connection_options_t){.turn = true}) ||
 	    test_connection(&(test_connection_options_t){.remote_dns = true}) ||
 	    test_connection(&(test_connection_options_t){.remote_dns = true, .reject_domain = true}))
