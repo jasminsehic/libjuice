@@ -295,7 +295,8 @@ int agent_finish_gathering(juice_agent_t *agent) {
 		}
 	}
 
-	if (agent->ice_tcp_mode == JUICE_ICE_TCP_MODE_ACTIVE) {
+	if (agent->ice_tcp_mode == JUICE_ICE_TCP_MODE_ACTIVE &&
+	    agent->config.concurrency_mode != JUICE_CONCURRENCY_MODE_MUX) {
 		if (records_count > 0 || has_transport_server) {
 			// RFC 6544: The connection-address encoded into the candidate-attribute for
 			// active candidates MUST be set to the IP address that will be used for the
