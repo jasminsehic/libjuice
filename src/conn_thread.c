@@ -128,6 +128,8 @@ int conn_thread_process(juice_agent_t *agent, struct pollfd *pfds) {
 				return -1;
 			}
 		}
+		if (ret == -SEAGAIN || ret == -SEWOULDBLOCK)
+			ret = 0;
 
 		if (ret < 0) {
 			agent_conn_fail(agent);
