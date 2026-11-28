@@ -25,9 +25,9 @@ typedef struct agent_transport_datagram_ops {
 typedef struct agent_transport_stream_ops {
 	void *(*start)(void *impl, const addr_record_t *dst, const char *hostname,
 	               uint16_t port, socket_t *sock);
-	short (*events)(const void *session);
+	unsigned int (*events)(const void *session);
 	timestamp_t (*deadline)(const void *session);
-	int (*process)(void *session, socket_t sock, short events);
+	int (*process)(void *session, socket_t sock, unsigned int events);
 	void (*destroy)(void *session);
 } agent_transport_stream_ops_t;
 
