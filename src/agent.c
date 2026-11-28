@@ -39,6 +39,11 @@
 #define BUFFER_SIZE 4096
 #define DEFAULT_MAX_RECORDS_COUNT 8
 
+static bool agent_pin_server(juice_agent_t *agent, agent_stun_entry_t *entry,
+                             const addr_record_t *src, const addr_record_t *relayed);
+static bool agent_pin_candidate(juice_agent_t *agent, agent_stun_entry_t *entry,
+                                const addr_record_t *src);
+
 static char *alloc_string_copy(const char *orig, bool *alloc_failed) {
 	if (!orig)
 		return NULL;
