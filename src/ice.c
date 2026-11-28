@@ -378,7 +378,8 @@ int ice_generate_candidate_sdp(const ice_candidate_t *candidate, char *buffer, s
 
 int ice_create_candidate_pair(ice_candidate_t *local, ice_candidate_t *remote, bool is_controlling,
                               ice_candidate_pair_t *pair) { // local or remote might be NULL
-	if (local && remote && local->resolved.addr.ss_family != remote->resolved.addr.ss_family) {
+	if (local && remote && local->resolved.len && remote->resolved.len &&
+	    local->resolved.addr.ss_family != remote->resolved.addr.ss_family) {
 		JLOG_ERROR("Mismatching candidates address families");
 		return -1;
 	}

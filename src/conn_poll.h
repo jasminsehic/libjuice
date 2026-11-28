@@ -27,7 +27,10 @@ void conn_poll_unlock(juice_agent_t *agent);
 int conn_poll_interrupt(juice_agent_t *agent);
 int conn_poll_send(juice_agent_t *agent, const addr_record_t *dst, const char *data, size_t size,
                         int ds);
-void conn_poll_tcp_connect(juice_agent_t *agent, const addr_record_t *dst);
+int conn_poll_send_domain(juice_agent_t *agent, const char *host, uint16_t port,
+                          const char *data, size_t size, int ds);
+void conn_poll_tcp_connect(juice_agent_t *agent, const addr_record_t *dst,
+                           const char *hostname, uint16_t port);
 int conn_poll_get_addrs(juice_agent_t *agent, addr_record_t *records, size_t size);
 
 #endif

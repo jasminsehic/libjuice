@@ -1,4 +1,7 @@
 name: Build and test
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 on:
   push:
     branches:
@@ -7,6 +10,7 @@ on:
 jobs:
   build-linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
     - uses: actions/checkout@v4
     - name: install packages
@@ -19,6 +23,7 @@ jobs:
       run: ./build/tests
   build-macos:
     runs-on: macos-latest
+    timeout-minutes: 10
     steps:
     - uses: actions/checkout@v4
     - name: cmake
@@ -29,6 +34,7 @@ jobs:
       run: ./build/tests
   build-windows:
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
     - uses: actions/checkout@v4
     - uses: ilammy/msvc-dev-cmd@v1

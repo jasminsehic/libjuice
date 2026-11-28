@@ -25,6 +25,12 @@ static void sleep(unsigned int secs) { Sleep(secs * 1000); }
 static juice_agent_t *agent1;
 static juice_agent_t *agent2;
 
+static bool same_port(const char *a, const char *b) {
+	const char *port_a = strrchr(a, ':');
+	const char *port_b = strrchr(b, ':');
+	return port_a && port_b && port_a[1] && strcmp(port_a, port_b) == 0;
+}
+
 static void on_state_changed1(juice_agent_t *agent, juice_state_t state, void *user_ptr);
 static void on_state_changed2(juice_agent_t *agent, juice_state_t state, void *user_ptr);
 
@@ -36,12 +42,6 @@ static void on_gathering_done2(juice_agent_t *agent, void *user_ptr);
 
 static void on_recv1(juice_agent_t *agent, const char *data, size_t size, void *user_ptr);
 static void on_recv2(juice_agent_t *agent, const char *data, size_t size, void *user_ptr);
-
-bool endswith(const char *str, const char *suffix) {
-	size_t str_len = strlen(str);
-	size_t suffix_len = strlen(suffix);
-	return str_len >= suffix_len && memcmp(str + str_len - suffix_len, suffix, suffix_len) == 0;
-}
 
 int test_mux() {
 	juice_set_log_level(JUICE_LOG_LEVEL_DEBUG);
@@ -62,8 +62,8 @@ int test_mux() {
 	juice_config_t config2;
 	memset(&config2, 0, sizeof(config2));
 	config2.concurrency_mode = JUICE_CONCURRENCY_MODE_MUX;
-	config2.local_port_range_begin = 60000;
-	config2.local_port_range_end = 60000;
+	config2.local_port_range_begin = 0;
+	config2.local_port_range_end = 0;
 	config2.cb_state_changed = on_state_changed2;
 	config2.cb_candidate = on_candidate2;
 	config2.cb_gathering_done = on_gathering_done2;
@@ -128,17 +128,18 @@ int test_mux() {
 	// Retrieve addresses
 	char localAddr[JUICE_MAX_ADDRESS_STRING_LEN];
 	char remoteAddr[JUICE_MAX_ADDRESS_STRING_LEN];
+	char muxAddr[JUICE_MAX_ADDRESS_STRING_LEN] = {0};
 	if (success &= (juice_get_selected_addresses(agent1, localAddr, JUICE_MAX_ADDRESS_STRING_LEN,
 	                                             remoteAddr, JUICE_MAX_ADDRESS_STRING_LEN) == 0)) {
 		printf("Local address  1: %s\n", localAddr);
 		printf("Remote address 1: %s\n", remoteAddr);
-		success &= endswith(remoteAddr, ":60000");
+		snprintf(muxAddr, sizeof(muxAddr), "%s", remoteAddr);
 	}
 	if (success &= (juice_get_selected_addresses(agent2, localAddr, JUICE_MAX_ADDRESS_STRING_LEN,
 	                                             remoteAddr, JUICE_MAX_ADDRESS_STRING_LEN) == 0)) {
 		printf("Local address  2: %s\n", localAddr);
 		printf("Remote address 2: %s\n", remoteAddr);
-		success &= endswith(localAddr, ":60000");
+		success &= muxAddr[0] && same_port(localAddr, muxAddr);
 	}
 
 	// Agent 1: destroy
