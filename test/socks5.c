@@ -511,7 +511,7 @@ done:
 
 #endif
 
-int test_socks5_udp(void) {
+int test_socks5(void) {
 	if (test_addresses() || test_refused())
 		return -1;
 #ifndef NO_SERVER

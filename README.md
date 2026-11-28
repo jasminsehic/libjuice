@@ -32,9 +32,29 @@ The library implements a simplified full ICE agent ([RFC5245](https://www.rfc-ed
 The limitations compared to a fully-featured ICE agent are:
 - Only UDP is supported as transport protocol and other protocols are ignored.
 - Only one component is supported, which is sufficient for WebRTC Data Channels and multiplexed RTP+RTCP.
-- Only [RFC8828](https://www.rfc-editor.org/rfc/rfc8828) mode 2 is supported (default route + all local addresses).
+- Without a proxy, [RFC8828](https://www.rfc-editor.org/rfc/rfc8828) mode 2 is supported (default route + all local addresses).
+- Optional SOCKS5 proxy support routes UDP through [RFC1928](https://www.rfc-editor.org/rfc/rfc1928) UDP ASSOCIATE and outbound ICE-TCP active connections through SOCKS5 CONNECT, with optional [RFC1929](https://www.rfc-editor.org/rfc/rfc1929) authentication.
 
 It also implements a lightweight STUN/TURN server ([RFC8489](https://www.rfc-editor.org/rfc/rfc8489.html) and [RFC8656](https://www.rfc-editor.org/rfc/rfc8656.html)). The server can be disabled at compile-time with the `NO_SERVER` flag.
+
+### SOCKS5 proxy
+
+Set the proxy before setting the remote description or gathering candidates:
+
+```c
+juice_socks5_proxy_t proxy = {
+    .host = "127.0.0.1",
+    .port = 1080,
+    .proxy_hostnames = true,
+};
+if (juice_set_socks5_proxy(agent, &proxy) != JUICE_ERR_SUCCESS) {
+    // Handle unsupported or invalid proxy configuration.
+}
+```
+
+The proxy must support UDP ASSOCIATE. All agent UDP traffic (STUN, ICE connectivity checks, TURN and application data) uses the association; local UDP host candidates are not advertised. Outbound ICE-TCP active candidates use a separate SOCKS5 CONNECT session for each peer connection. The CONNECT handshake is nonblocking and runs in the polling thread. Proxy negotiation or connection failure fails the relevant operation without a direct fallback. The configuration is copied by the agent. Set both `username` and `password` for authentication.
+
+This option supports polling concurrency mode, UDP ASSOCIATE and outbound ICE-TCP active candidates. SOCKS5 BIND and passive ICE-TCP candidates are not supported. TURN allocation and relaying remain UDP and continue through UDP ASSOCIATE; UDP TURN-relayed candidates are not used for ICE-TCP pairs. UDP association negotiation is synchronous before gathering and has a five-second I/O deadline. Each TCP CONNECT handshake is nonblocking and has a five-second deadline. Local hostname resolution may take longer. With `proxy_hostnames` enabled, STUN and TURN hostnames are forwarded in RFC1928 domain-name UDP headers without local DNS resolution or fallback. The first matching server response selects the numeric endpoint for subsequent requests for the lifetime of the UDP association, including TURN authentication and allocation. The proxy and its UDP relay must have numeric addresses in this mode. UDP response headers must contain numeric addresses. With `proxy_hostnames` enabled, unresolved remote UDP host candidates are also sent as SOCKS5 domain-name destinations; the first authenticated connectivity-check response pins the numeric peer endpoint for subsequent checks and application traffic. This applies to direct UDP candidate pairs, not TURN-relayed pairs. ICE-TCP remote candidate addresses are resolved locally. With `proxy_hostnames` disabled (the default), server and peer hostnames are resolved locally.
 
 ## Dependencies
 

@@ -40,6 +40,7 @@ typedef struct conn_impl {
 	tcp_ice_read_context_t tcp_ice_read_context;
 	addr_record_t tcp_dst;
 	tcp_state_t tcp_state;
+	socks5_tcp_state_t socks5_tcp_state;
 	mutex_t send_mutex;
 	int send_ds;
 	timestamp_t next_timestamp;
@@ -197,6 +198,9 @@ int conn_poll_prepare(conn_registry_t *registry, pfds_record_t *pfds, timestamp_
 
 		if (*next_timestamp > conn_impl->next_timestamp)
 			*next_timestamp = conn_impl->next_timestamp;
+		if (agent->proxy && conn_impl->tcp_state == TCP_STATE_CONNECTING &&
+		    *next_timestamp > conn_impl->socks5_tcp_state.deadline)
+			*next_timestamp = conn_impl->socks5_tcp_state.deadline;
 
 		assert(i < pfds->size);
 
@@ -215,7 +219,7 @@ int conn_poll_prepare(conn_registry_t *registry, pfds_record_t *pfds, timestamp_
 			struct pollfd *tcp_pfd = pfds->pfds + i;
 			tcp_pfd->fd = conn_impl->tcp_sock;
 			if (conn_impl->tcp_state == TCP_STATE_CONNECTING) {
-				tcp_pfd->events = POLLOUT;
+				tcp_pfd->events = agent->proxy ? socks5_tcp_events(&conn_impl->socks5_tcp_state) : POLLOUT;
 			} else {
 				tcp_pfd->events = POLLIN;
 				if(conn_impl->tcp_ice_write_context.pending)
@@ -327,6 +331,21 @@ int conn_poll_recv_udp(socket_t sock, char *buffer, size_t size, addr_record_t *
 void conn_poll_process_tcp(juice_agent_t *agent, struct pollfd *pfd) {
 	conn_impl_t *conn_impl = agent->conn_impl;
 
+	if (conn_impl->tcp_state == TCP_STATE_CONNECTING && agent->proxy) {
+		if (pfd->revents & (POLLERR | POLLHUP | POLLNVAL)) {
+			conn_poll_change_tcp_fail(agent);
+			return;
+		}
+		int ret = socks5_tcp_process(agent->proxy, conn_impl->tcp_sock, &conn_impl->tcp_dst,
+		                             &conn_impl->socks5_tcp_state, pfd->revents);
+		if (ret < 0) {
+			JLOG_DEBUG("SOCKS5 TCP CONNECT failed");
+			conn_poll_change_tcp_fail(agent);
+		} else if (ret > 0) {
+			conn_poll_change_tcp_state(agent, TCP_STATE_CONNECTED);
+		}
+		return;
+	}
 
 	if (pfd->revents & POLLNVAL) {
 		JLOG_WARN("Invalid socket");
@@ -591,6 +610,7 @@ int conn_poll_init(juice_agent_t *agent, conn_registry_t *registry, udp_socket_c
 	conn_impl->registry = registry;
 	conn_impl->tcp_sock = INVALID_SOCKET;
 	conn_impl->tcp_state = TCP_STATE_DISCONNECTED;
+	conn_impl->socks5_tcp_state.phase = SOCKS5_TCP_FAILED;
 	memset(&conn_impl->tcp_ice_write_context, 0, sizeof(tcp_ice_write_context_t));
 	memset(&conn_impl->tcp_ice_read_context, 0, sizeof(tcp_ice_read_context_t));
 
@@ -662,7 +682,7 @@ int conn_poll_send(juice_agent_t *agent, const addr_record_t *dst, const char *d
 	JLOG_VERBOSE("Sending datagram, size=%d", size);
 
 	int ret;
-	if (dst->socktype == SOCK_STREAM) {
+	if (dst->socktype == SOCK_STREAM && (!agent->proxy || conn_impl->tcp_state == TCP_STATE_CONNECTED)) {
 		tcp_ice_write_context_t *context = &conn_impl->tcp_ice_write_context;
 		if (!context->pending) {
 			ret = tcp_ice_write(conn_impl->tcp_sock, data, size, context);
@@ -717,8 +737,6 @@ int conn_poll_send_domain(juice_agent_t *agent, const char *host, uint16_t port,
 }
 
 void conn_poll_tcp_connect(juice_agent_t *agent, const addr_record_t *dst) {
-	if (agent->proxy)
-		return;
 	conn_impl_t *conn_impl = agent->conn_impl;
 
 	mutex_lock(&conn_impl->registry->mutex);

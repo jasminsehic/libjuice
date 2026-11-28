@@ -203,6 +203,118 @@ static int associate(socks5_t *proxy, const addr_record_t *server, timestamp_t d
 	return connect(proxy->udp_sock, (const struct sockaddr *)&relay.addr, relay.len);
 }
 
+static void socks5_tcp_write(socks5_tcp_state_t *state, socks5_tcp_phase_t phase,
+                             size_t length) {
+	state->phase = phase; state->length = length; state->offset = 0;
+}
+static void socks5_tcp_read(socks5_tcp_state_t *state, socks5_tcp_phase_t phase,
+                            size_t expected) {
+	state->phase = phase; state->offset = 0; state->expected = expected;
+}
+
+int socks5_tcp_start(socks5_t *proxy, const addr_record_t *dst, socket_t *sock,
+                     socks5_tcp_state_t *state) {
+	if (!proxy->server.len || !dst->len) return -1;
+	*sock = tcp_create_socket(&proxy->server);
+	if (*sock == INVALID_SOCKET) return -1;
+#ifdef SO_NOSIGPIPE
+	const sockopt_t enabled = 1;
+	if (setsockopt(*sock, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&enabled, sizeof(enabled))) {
+		closesocket(*sock); *sock = INVALID_SOCKET; return -1;
+	}
+#endif
+	memset(state, 0, sizeof(*state));
+	state->phase = SOCKS5_TCP_CONNECTING;
+	state->deadline = current_timestamp() + SOCKS5_TIMEOUT;
+	return 0;
+}
+
+short socks5_tcp_events(const socks5_tcp_state_t *state) {
+	switch (state->phase) {
+	case SOCKS5_TCP_CONNECTING: case SOCKS5_TCP_GREETING_WRITE:
+	case SOCKS5_TCP_AUTH_WRITE: case SOCKS5_TCP_CONNECT_WRITE: return POLLOUT;
+	case SOCKS5_TCP_GREETING_READ: case SOCKS5_TCP_AUTH_READ:
+	case SOCKS5_TCP_CONNECT_READ: return POLLIN;
+	default: return 0;
+	}
+}
+
+int socks5_tcp_process(socks5_t *proxy, socket_t sock, const addr_record_t *dst,
+                       socks5_tcp_state_t *state, short events) {
+#ifdef MSG_NOSIGNAL
+	const int flags = MSG_NOSIGNAL;
+#else
+	const int flags = 0;
+#endif
+	if (current_timestamp() >= state->deadline) { state->phase = SOCKS5_TCP_FAILED; return -1; }
+	for (;;) {
+		if (state->phase == SOCKS5_TCP_CONNECTING) {
+			if (!(events & POLLOUT)) return 0;
+			int err = 0; socklen_t errlen = sizeof(err);
+			if (getsockopt(sock, SOL_SOCKET, SO_ERROR, (char *)&err, &errlen) || err) {
+				state->phase = SOCKS5_TCP_FAILED; return -1;
+			}
+			state->buffer[0] = 5; state->buffer[1] = 1;
+			state->buffer[2] = *proxy->username ? 2 : 0;
+			socks5_tcp_write(state, SOCKS5_TCP_GREETING_WRITE, 3);
+		}
+		if (state->phase == SOCKS5_TCP_GREETING_WRITE || state->phase == SOCKS5_TCP_AUTH_WRITE ||
+		    state->phase == SOCKS5_TCP_CONNECT_WRITE) {
+			if (!(events & POLLOUT)) return 0;
+			int n = send(sock, (const char *)state->buffer + state->offset,
+			             (int)(state->length - state->offset), flags);
+			if (n < 0 && (sockerrno == SEAGAIN || sockerrno == SEWOULDBLOCK || sockerrno == SEINTR)) return 0;
+			if (n <= 0) { state->phase = SOCKS5_TCP_FAILED; return -1; }
+			state->offset += (size_t)n;
+			if (state->offset < state->length) return 0;
+			if (state->phase == SOCKS5_TCP_GREETING_WRITE) socks5_tcp_read(state, SOCKS5_TCP_GREETING_READ, 2);
+			else if (state->phase == SOCKS5_TCP_AUTH_WRITE) socks5_tcp_read(state, SOCKS5_TCP_AUTH_READ, 2);
+			else socks5_tcp_read(state, SOCKS5_TCP_CONNECT_READ, 4);
+		}
+		if (state->phase == SOCKS5_TCP_GREETING_READ || state->phase == SOCKS5_TCP_AUTH_READ ||
+		    state->phase == SOCKS5_TCP_CONNECT_READ) {
+			if (!(events & POLLIN)) return 0;
+			int n = recv(sock, (char *)state->buffer + state->offset,
+			             (int)(state->expected - state->offset), 0);
+			if (n < 0 && (sockerrno == SEAGAIN || sockerrno == SEWOULDBLOCK || sockerrno == SEINTR)) return 0;
+			if (n <= 0) { state->phase = SOCKS5_TCP_FAILED; return -1; }
+			state->offset += (size_t)n;
+			if (state->offset < state->expected) return 0;
+			if (state->phase == SOCKS5_TCP_GREETING_READ) {
+				if (state->buffer[0] != 5 || state->buffer[1] != (*proxy->username ? 2 : 0)) {
+					state->phase = SOCKS5_TCP_FAILED; return -1;
+				}
+				if (*proxy->username) {
+					size_t u = strlen(proxy->username), p = strlen(proxy->password);
+					state->buffer[0] = 1; state->buffer[1] = (unsigned char)u;
+					memcpy(state->buffer + 2, proxy->username, u);
+					state->buffer[2 + u] = (unsigned char)p;
+					memcpy(state->buffer + 3 + u, proxy->password, p);
+					socks5_tcp_write(state, SOCKS5_TCP_AUTH_WRITE, 3 + u + p);
+				} else {
+					int len = socks5_encode_address(dst, state->buffer + 3, sizeof(state->buffer) - 3);
+					if (len < 0) { state->phase = SOCKS5_TCP_FAILED; return -1; }
+					state->buffer[0] = 5; state->buffer[1] = 1; state->buffer[2] = 0;
+					socks5_tcp_write(state, SOCKS5_TCP_CONNECT_WRITE, (size_t)len + 3);
+				}
+			} else if (state->phase == SOCKS5_TCP_AUTH_READ) {
+				if (state->buffer[0] != 1 || state->buffer[1] != 0) { state->phase = SOCKS5_TCP_FAILED; return -1; }
+				int len = socks5_encode_address(dst, state->buffer + 3, sizeof(state->buffer) - 3);
+				if (len < 0) { state->phase = SOCKS5_TCP_FAILED; return -1; }
+				state->buffer[0] = 5; state->buffer[1] = 1; state->buffer[2] = 0;
+				socks5_tcp_write(state, SOCKS5_TCP_CONNECT_WRITE, (size_t)len + 3);
+			} else if (state->expected == 4) {
+				if (state->buffer[0] != 5 || state->buffer[1] != 0 || state->buffer[2] != 0) { state->phase = SOCKS5_TCP_FAILED; return -1; }
+				size_t len = state->buffer[3] == 1 ? 10 : state->buffer[3] == 4 ? 22 : state->buffer[3] == 3 ? 5 : 0;
+				if (!len) { state->phase = SOCKS5_TCP_FAILED; return -1; }
+				state->expected = len; continue;
+			} else if (state->expected == 5 && state->buffer[3] == 3) {
+				state->expected = 7 + state->buffer[4]; continue;
+			} else { state->phase = SOCKS5_TCP_CONNECTED; return 1; }
+		}
+	}
+}
+
 int socks5_open(socks5_t *proxy, const udp_socket_config_t *config) {
 	if (proxy->proxy_hostnames && !addr_is_numeric_hostname(proxy->host))
 		return -1;

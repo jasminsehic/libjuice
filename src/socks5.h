@@ -24,6 +24,19 @@ typedef struct socks5 {
 	addr_record_t server;
 } socks5_t;
 
+typedef enum socks5_tcp_phase {
+	SOCKS5_TCP_CONNECTING, SOCKS5_TCP_GREETING_WRITE, SOCKS5_TCP_GREETING_READ,
+	SOCKS5_TCP_AUTH_WRITE, SOCKS5_TCP_AUTH_READ, SOCKS5_TCP_CONNECT_WRITE,
+	SOCKS5_TCP_CONNECT_READ, SOCKS5_TCP_CONNECTED, SOCKS5_TCP_FAILED
+} socks5_tcp_phase_t;
+
+typedef struct socks5_tcp_state {
+	socks5_tcp_phase_t phase;
+	unsigned char buffer[520];
+	size_t length, offset, expected;
+	timestamp_t deadline;
+} socks5_tcp_state_t;
+
 int socks5_open(socks5_t *proxy, const udp_socket_config_t *config);
 int socks5_tcp_start(socks5_t *proxy, const addr_record_t *dst, socket_t *sock,
                      socks5_tcp_state_t *state);

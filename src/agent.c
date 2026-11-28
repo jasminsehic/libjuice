@@ -294,7 +294,7 @@ int agent_gather_candidates(juice_agent_t *agent) {
 	}
 
 	if (agent->ice_tcp_mode == JUICE_ICE_TCP_MODE_ACTIVE) {
-		if (records_count > 0) {
+		if (records_count > 0 || (agent->proxy && agent->proxy->server.len)) {
 			// RFC 6544: The connection-address encoded into the candidate-attribute for
 			// active candidates MUST be set to the IP address that will be used for the
 			// attempt, but the port(s) MUST be set to 9 (i.e., Discard).
@@ -302,8 +302,8 @@ int agent_gather_candidates(juice_agent_t *agent) {
 			const int families[2] = {AF_INET6, AF_INET};
 			for (int i = 0; i < 2; ++i) {
 				int family = families[i];
-				for (int j = 0; j < records_count; ++j) {
-					addr_record_t *record = records + j;
+				for (int j = 0; j < (records_count ? records_count : 1); ++j) {
+					addr_record_t *record = records_count ? records + j : &agent->proxy->server;
 					if (record->addr.ss_family == family) {
 						addr_record_t tcp_record;
 						memcpy(&tcp_record, record, sizeof(addr_record_t));
@@ -2575,6 +2575,10 @@ int agent_add_candidate_pair(juice_agent_t *agent, ice_candidate_t *local, // lo
 	}
 
 	if (remote->transport != ICE_CANDIDATE_TRANSPORT_UDP) {
+		if (local && local->type == ICE_CANDIDATE_TYPE_RELAYED) {
+			JLOG_INFO("ICE-TCP cannot use a UDP TURN relayed candidate");
+			return 0;
+		}
 		if (agent->ice_tcp_mode != JUICE_ICE_TCP_MODE_ACTIVE) {
 			JLOG_WARN("ICE-TCP is disabled, ignoring TCP candidate");
 			return 0;
