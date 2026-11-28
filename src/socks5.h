@@ -12,39 +12,20 @@
 #include "udp.h"
 #include "timestamp.h"
 
-typedef struct socks5 {
-	char host[256];
-	char username[256];
-	char password[256];
-	uint16_t port;
-	bool proxy_hostnames;
-	socket_t control_sock;
-	socket_t udp_sock;
-	addr_record_t relay;
-	addr_record_t server;
-} socks5_t;
+typedef struct socks5 socks5_t;
+typedef struct socks5_tcp socks5_tcp_t;
 
-typedef enum socks5_tcp_phase {
-	SOCKS5_TCP_CONNECTING, SOCKS5_TCP_GREETING_WRITE, SOCKS5_TCP_GREETING_READ,
-	SOCKS5_TCP_AUTH_WRITE, SOCKS5_TCP_AUTH_READ, SOCKS5_TCP_CONNECT_WRITE,
-	SOCKS5_TCP_CONNECT_READ, SOCKS5_TCP_CONNECTED, SOCKS5_TCP_FAILED
-} socks5_tcp_phase_t;
-
-typedef struct socks5_tcp_state {
-	socks5_tcp_phase_t phase;
-	unsigned char buffer[520];
-	size_t length, offset, expected;
-	timestamp_t deadline;
-} socks5_tcp_state_t;
-
+socks5_t *socks5_create(const char *host, uint16_t port, const char *username,
+                        const char *password, bool proxy_hostnames);
+void socks5_destroy(socks5_t *proxy);
 int socks5_open(socks5_t *proxy, const udp_socket_config_t *config);
 int socks5_poll_prepare(socks5_t *proxy, struct pollfd *pfd);
 int socks5_poll_process(socks5_t *proxy, const struct pollfd *pfd);
-int socks5_tcp_start(socks5_t *proxy, const addr_record_t *dst, socket_t *sock,
-                     socks5_tcp_state_t *state);
-short socks5_tcp_events(const socks5_tcp_state_t *state);
-int socks5_tcp_process(socks5_t *proxy, socket_t sock, const addr_record_t *dst,
-                       socks5_tcp_state_t *state, short events);
+socks5_tcp_t *socks5_tcp_start(socks5_t *proxy, const addr_record_t *dst, socket_t *sock);
+short socks5_tcp_events(const socks5_tcp_t *session);
+timestamp_t socks5_tcp_deadline(const socks5_tcp_t *session);
+int socks5_tcp_process(socks5_tcp_t *session, socket_t sock, short events);
+void socks5_tcp_destroy(socks5_tcp_t *session);
 void socks5_close(socks5_t *proxy);
 socket_t socks5_udp_socket(socks5_t *proxy);
 bool socks5_proxy_hostnames(socks5_t *proxy);

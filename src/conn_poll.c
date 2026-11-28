@@ -21,23 +21,12 @@
 #define BUFFER_SIZE 4096
 
 int conn_poll_proxy_set(juice_agent_t *agent, const juice_socks5_proxy_t *config) {
-	socks5_t *proxy = calloc(1, sizeof(*proxy));
+	socks5_t *proxy = socks5_create(config->host, config->port, config->username,
+	                                config->password, config->proxy_hostnames);
 	if (!proxy)
 		return JUICE_ERR_FAILED;
-
-	strcpy(proxy->host, config->host);
-	proxy->port = config->port;
-	proxy->proxy_hostnames = config->proxy_hostnames;
-	if (config->username) {
-		strcpy(proxy->username, config->username);
-		strcpy(proxy->password, config->password);
-	}
-	proxy->control_sock = INVALID_SOCKET;
-	proxy->udp_sock = INVALID_SOCKET;
-	if (agent->proxy) {
-		socks5_close(agent->proxy);
-		free(agent->proxy);
-	}
+	if (agent->proxy)
+		socks5_destroy(agent->proxy);
 	agent->proxy = proxy;
 	return JUICE_ERR_SUCCESS;
 }
@@ -45,8 +34,7 @@ int conn_poll_proxy_set(juice_agent_t *agent, const juice_socks5_proxy_t *config
 void conn_poll_proxy_destroy(juice_agent_t *agent) {
 	if (!agent->proxy)
 		return;
-	socks5_close(agent->proxy);
-	free(agent->proxy);
+	socks5_destroy(agent->proxy);
 	agent->proxy = NULL;
 }
 
@@ -93,7 +81,7 @@ typedef struct conn_impl {
 	tcp_ice_read_context_t tcp_ice_read_context;
 	addr_record_t tcp_dst;
 	tcp_state_t tcp_state;
-	socks5_tcp_state_t socks5_tcp_state;
+	socks5_tcp_t *socks5_tcp;
 	mutex_t send_mutex;
 	int send_ds;
 	timestamp_t next_timestamp;
@@ -252,8 +240,8 @@ int conn_poll_prepare(conn_registry_t *registry, pfds_record_t *pfds, timestamp_
 		if (*next_timestamp > conn_impl->next_timestamp)
 			*next_timestamp = conn_impl->next_timestamp;
 		if (agent->proxy && conn_impl->tcp_state == TCP_STATE_CONNECTING &&
-		    *next_timestamp > conn_impl->socks5_tcp_state.deadline)
-			*next_timestamp = conn_impl->socks5_tcp_state.deadline;
+		    *next_timestamp > socks5_tcp_deadline(conn_impl->socks5_tcp))
+			*next_timestamp = socks5_tcp_deadline(conn_impl->socks5_tcp);
 
 		assert(i < pfds->size);
 
@@ -269,7 +257,7 @@ int conn_poll_prepare(conn_registry_t *registry, pfds_record_t *pfds, timestamp_
 			struct pollfd *tcp_pfd = pfds->pfds + i;
 			tcp_pfd->fd = conn_impl->tcp_sock;
 			if (conn_impl->tcp_state == TCP_STATE_CONNECTING) {
-				tcp_pfd->events = agent->proxy ? socks5_tcp_events(&conn_impl->socks5_tcp_state) : POLLOUT;
+				tcp_pfd->events = agent->proxy ? socks5_tcp_events(conn_impl->socks5_tcp) : POLLOUT;
 			} else {
 				tcp_pfd->events = POLLIN;
 				if(conn_impl->tcp_ice_write_context.pending)
@@ -386,12 +374,13 @@ void conn_poll_process_tcp(juice_agent_t *agent, struct pollfd *pfd) {
 			conn_poll_change_tcp_fail(agent);
 			return;
 		}
-		int ret = socks5_tcp_process(agent->proxy, conn_impl->tcp_sock, &conn_impl->tcp_dst,
-		                             &conn_impl->socks5_tcp_state, pfd->revents);
+		int ret = socks5_tcp_process(conn_impl->socks5_tcp, conn_impl->tcp_sock, pfd->revents);
 		if (ret < 0) {
 			JLOG_DEBUG("SOCKS5 TCP CONNECT failed");
 			conn_poll_change_tcp_fail(agent);
 		} else if (ret > 0) {
+			socks5_tcp_destroy(conn_impl->socks5_tcp);
+			conn_impl->socks5_tcp = NULL;
 			conn_poll_change_tcp_state(agent, TCP_STATE_CONNECTED);
 		}
 		return;
@@ -488,6 +477,10 @@ void conn_poll_process_tcp(juice_agent_t *agent, struct pollfd *pfd) {
 
 void conn_poll_change_tcp_fail(juice_agent_t *agent) {
 	conn_impl_t *conn_impl = agent->conn_impl;
+	if (conn_impl->socks5_tcp) {
+		socks5_tcp_destroy(conn_impl->socks5_tcp);
+		conn_impl->socks5_tcp = NULL;
+	}
 	if (conn_impl->tcp_sock != INVALID_SOCKET) {
 		closesocket(conn_impl->tcp_sock);
 		conn_impl->tcp_sock = INVALID_SOCKET;
@@ -518,6 +511,10 @@ void conn_poll_change_tcp_state(juice_agent_t *agent, tcp_state_t state) {
 		}
 		conn_impl->tcp_state = state;
 		if (agent_conn_tcp_state(agent, &conn_impl->tcp_dst, state) != 0) {
+			if (conn_impl->socks5_tcp) {
+				socks5_tcp_destroy(conn_impl->socks5_tcp);
+				conn_impl->socks5_tcp = NULL;
+			}
 			if (conn_impl->tcp_sock != INVALID_SOCKET) {
 				closesocket(conn_impl->tcp_sock);
 				conn_impl->tcp_sock = INVALID_SOCKET;
@@ -661,7 +658,7 @@ int conn_poll_init(juice_agent_t *agent, conn_registry_t *registry, udp_socket_c
 	conn_impl->registry = registry;
 	conn_impl->tcp_sock = INVALID_SOCKET;
 	conn_impl->tcp_state = TCP_STATE_DISCONNECTED;
-	conn_impl->socks5_tcp_state.phase = SOCKS5_TCP_FAILED;
+	conn_impl->socks5_tcp = NULL;
 	memset(&conn_impl->tcp_ice_write_context, 0, sizeof(tcp_ice_write_context_t));
 	memset(&conn_impl->tcp_ice_read_context, 0, sizeof(tcp_ice_read_context_t));
 
@@ -679,6 +676,8 @@ void conn_poll_cleanup(juice_agent_t *agent) {
 		conn_poll_proxy_close(agent);
 	else
 		closesocket(conn_impl->udp_sock);
+	if (conn_impl->socks5_tcp)
+		socks5_tcp_destroy(conn_impl->socks5_tcp);
 	closesocket(conn_impl->tcp_sock);
 	free(agent->conn_impl);
 	agent->conn_impl = NULL;
@@ -799,8 +798,7 @@ void conn_poll_tcp_connect(juice_agent_t *agent, const addr_record_t *dst) {
 			JLOG_DEBUG("Attempting ICE-TCP connection to %s", dst_str);
 		}
 		if (agent->proxy) {
-			socks5_tcp_start(agent->proxy, dst, &conn_impl->tcp_sock,
-			                 &conn_impl->socks5_tcp_state);
+			conn_impl->socks5_tcp = socks5_tcp_start(agent->proxy, dst, &conn_impl->tcp_sock);
 		} else {
 			conn_impl->tcp_sock = tcp_create_socket(dst);
 		}
