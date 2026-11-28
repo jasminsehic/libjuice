@@ -16,6 +16,15 @@
 #include <string.h>
 #include <time.h>
 
+static void sleep_ms(unsigned int ms) {
+#ifdef _WIN32
+	Sleep(ms);
+#else
+	struct timespec ts = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000};
+	nanosleep(&ts, NULL);
+#endif
+}
+
 static int test_addresses(void) {
 	const char *hosts[] = {"192.0.2.1", "2001:db8::1"};
 	for (int i = 0; i < 2; ++i) {
@@ -78,9 +87,15 @@ static int test_refused(void) {
 
 	juice_socks5_proxy_t proxy = {"127.0.0.1", ntohs(addr.sin_port), NULL, NULL, false};
 	if (juice_set_socks5_proxy(agent, &proxy) != JUICE_ERR_SUCCESS ||
-	    juice_set_ice_tcp_mode(agent, JUICE_ICE_TCP_MODE_ACTIVE) != JUICE_ERR_SUCCESS ||
-	    juice_gather_candidates(agent) == JUICE_ERR_SUCCESS ||
-	    juice_get_state(agent) != JUICE_STATE_FAILED ||
+	    juice_set_ice_tcp_mode(agent, JUICE_ICE_TCP_MODE_ACTIVE) != JUICE_ERR_SUCCESS)
+		goto done;
+	int gather_ret = juice_gather_candidates(agent);
+	if (gather_ret == JUICE_ERR_SUCCESS) {
+		timestamp_t deadline = current_timestamp() + 5000;
+		while (juice_get_state(agent) != JUICE_STATE_FAILED && current_timestamp() < deadline)
+			sleep_ms(20);
+	}
+	if (juice_get_state(agent) != JUICE_STATE_FAILED ||
 	    juice_gather_candidates(agent) == JUICE_ERR_SUCCESS)
 		goto done;
 
@@ -91,7 +106,8 @@ static int test_refused(void) {
 
 	closesocket(refused);
 	refused = INVALID_SOCKET;
-	juice_destroy(agent);
+	if (agent)
+		juice_destroy(agent);
 	agent = NULL;
 	config.concurrency_mode = JUICE_CONCURRENCY_MODE_MUX;
 	agent = juice_create(&config);
@@ -126,15 +142,6 @@ typedef struct proxy_fixture {
 	atomic(bool) saw_server;
 	thread_t thread;
 } proxy_fixture_t;
-
-static void sleep_ms(unsigned int ms) {
-#ifdef _WIN32
-	Sleep(ms);
-#else
-	struct timespec ts = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000};
-	nanosleep(&ts, NULL);
-#endif
-}
 
 static bool wait_flag_timeout(atomic(bool) *flag, timediff_t timeout) {
 	timestamp_t deadline = current_timestamp() + timeout;
@@ -198,6 +205,155 @@ static int negotiate(proxy_fixture_t *proxy, socket_t sock) {
 	unsigned char reply[] = {5, 0, 0, 1, 127, 0, 0, 1,
 	                         (unsigned char)(relay_port >> 8), (unsigned char)relay_port};
 	return transfer(sock, reply, sizeof(reply), true);
+}
+
+static socket_t accept_proxy_connection(proxy_fixture_t *proxy) {
+	while (!atomic_load(&proxy->stop)) {
+		struct pollfd pfd = {proxy->listener, POLLIN, 0};
+		if (poll(&pfd, 1, 50) > 0 && (pfd.revents & POLLIN))
+			return accept(proxy->listener, NULL, NULL);
+	}
+	return INVALID_SOCKET;
+}
+
+static thread_return_t THREAD_CALL tcp_domain_proxy_run(void *arg) {
+	proxy_fixture_t *proxy = arg;
+	socket_t control = accept_proxy_connection(proxy);
+	socket_t tcp = INVALID_SOCKET;
+	if (control == INVALID_SOCKET || negotiate(proxy, control))
+		goto done;
+	atomic_store(&proxy->ready, true);
+
+	tcp = accept_proxy_connection(proxy);
+	if (tcp == INVALID_SOCKET)
+		goto done;
+	unsigned char buffer[520];
+	if (transfer(tcp, buffer, 3, false) || buffer[0] != 5 || buffer[1] != 1 ||
+	    buffer[2] != 0)
+		goto done;
+	unsigned char response[] = {5, 0};
+	if (transfer(tcp, response, sizeof(response), true) ||
+	    transfer(tcp, buffer, 5, false) || buffer[0] != 5 || buffer[1] != 1 ||
+	    buffer[2] != 0 || buffer[3] != 3 || buffer[4] == 0)
+		goto done;
+
+	size_t host_length = buffer[4];
+	unsigned char destination[257];
+	if (transfer(tcp, destination, host_length + 2, false))
+		goto done;
+	const char expected[] = "tcp-proxy-test.invalid";
+	unsigned int port = (unsigned int)destination[host_length] * 256 +
+	                    destination[host_length + 1];
+	if (host_length != sizeof(expected) - 1 ||
+	    memcmp(destination, expected, host_length) || port != 443)
+		goto done;
+
+	atomic_store(&proxy->saw_domain, true);
+	unsigned char connected[] = {5, 0, 0, 1, 127, 0, 0, 1, 0, 0};
+	transfer(tcp, connected, sizeof(connected), true);
+	while (!atomic_load(&proxy->stop))
+		sleep_ms(20);
+
+done:
+	if (tcp != INVALID_SOCKET)
+		closesocket(tcp);
+	if (control != INVALID_SOCKET)
+		closesocket(control);
+	return (thread_return_t)0;
+}
+
+static int test_tcp_domain_connect(void) {
+	proxy_fixture_t fixture;
+	memset(&fixture, 0, sizeof(fixture));
+	fixture.listener = fixture.relay = fixture.egress = INVALID_SOCKET;
+	socks5_t *proxy = NULL;
+	socks5_tcp_t *session = NULL;
+	socket_t sock = INVALID_SOCKET;
+	udp_socket_config_t udp_config = {"127.0.0.1", 0, 0};
+	struct sockaddr_in addr = {0};
+	socklen_t addrlen = sizeof(addr);
+	bool started = false, connected = false;
+#ifdef _WIN32
+	bool wsa_started = false;
+#endif
+	timestamp_t deadline;
+	addr_record_t dst = {0};
+	int ret = -1;
+
+#ifdef _WIN32
+	WSADATA wsa_data;
+	if (WSAStartup(MAKEWORD(2, 2), &wsa_data))
+		goto done;
+	wsa_started = true;
+#endif
+	fixture.relay = udp_create_socket(&udp_config);
+	fixture.listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	addr.sin_family = AF_INET;
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+	if (fixture.relay == INVALID_SOCKET || fixture.listener == INVALID_SOCKET ||
+	    bind(fixture.listener, (const struct sockaddr *)&addr, sizeof(addr)) ||
+	    getsockname(fixture.listener, (struct sockaddr *)&addr, &addrlen) ||
+	    listen(fixture.listener, 2))
+		goto done;
+	if (thread_init(&fixture.thread, tcp_domain_proxy_run, &fixture))
+		goto done;
+	started = true;
+
+	proxy = socks5_create("127.0.0.1", ntohs(addr.sin_port), NULL, NULL, true);
+	if (!proxy || socks5_open(proxy, &udp_config))
+		goto done;
+
+	deadline = current_timestamp() + 5000;
+	while (socks5_open_status(proxy) == 0 && current_timestamp() < deadline) {
+		struct pollfd pfd;
+		socks5_poll_prepare(proxy, &pfd);
+		int ready = poll(&pfd, 1, 50);
+		if (ready < 0 || socks5_poll_process(proxy, &pfd) < 0)
+			goto done;
+	}
+	if (socks5_open_status(proxy) != 1)
+		goto done;
+
+	dst.socktype = SOCK_STREAM;
+	session = socks5_tcp_start(proxy, &dst, "tcp-proxy-test.invalid", 443, &sock);
+	if (!session)
+		goto done;
+	deadline = current_timestamp() + 5000;
+	connected = false;
+	while (current_timestamp() < deadline) {
+		struct pollfd pfd = {sock, socks5_tcp_events(session), 0};
+		if (poll(&pfd, 1, 50) < 0)
+			goto done;
+		int state = socks5_tcp_process(session, sock, pfd.revents);
+		if (state < 0)
+			goto done;
+		if (state > 0) {
+			connected = true;
+			break;
+		}
+	}
+	if (!connected || !wait_flag(&fixture.saw_domain))
+		goto done;
+	ret = 0;
+
+done:
+	atomic_store(&fixture.stop, true);
+	if (started)
+		thread_join(fixture.thread, NULL);
+	socks5_tcp_destroy(session);
+	if (sock != INVALID_SOCKET)
+		closesocket(sock);
+	socks5_destroy(proxy);
+	if (fixture.listener != INVALID_SOCKET)
+		closesocket(fixture.listener);
+	if (fixture.relay != INVALID_SOCKET)
+		closesocket(fixture.relay);
+#ifdef _WIN32
+	if (wsa_started)
+		WSACleanup();
+#endif
+	return ret;
 }
 
 static thread_return_t THREAD_CALL proxy_run(void *arg) {
@@ -515,7 +671,8 @@ int test_socks5_udp(void) {
 	if (test_addresses() || test_refused())
 		return -1;
 #ifndef NO_SERVER
-	if (test_connection(&(test_connection_options_t){.turn = false}) ||
+	if (test_tcp_domain_connect() ||
+	    test_connection(&(test_connection_options_t){.turn = false}) ||
 	    test_connection(&(test_connection_options_t){.turn = true}) ||
 	    test_connection(&(test_connection_options_t){.remote_dns = true}) ||
 	    test_connection(&(test_connection_options_t){.remote_dns = true, .reject_domain = true}))

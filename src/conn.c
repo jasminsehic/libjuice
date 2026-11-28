@@ -249,7 +249,7 @@ int conn_send(juice_agent_t *agent, const addr_record_t *dst, const char *hostna
 		return -1;
 
 	conn_mode_entry_t *entry = get_agent_mode_entry(agent);
-	if (hostname && !dst->len) {
+	if (hostname && !dst->len && dst->socktype == SOCK_DGRAM) {
 		if (!entry->send_domain_func)
 			return -1;
 		return entry->send_domain_func(agent, hostname, port, data, size, ds);
@@ -297,6 +297,12 @@ int conn_transport_open(juice_agent_t *agent, const udp_socket_config_t *config)
 	return conn_poll_proxy_open(agent, config);
 }
 
+int conn_transport_ready(const juice_agent_t *agent) {
+	if (agent->config.concurrency_mode != JUICE_CONCURRENCY_MODE_POLL || !agent->conn_transport)
+		return 1;
+	return conn_poll_proxy_ready(agent);
+}
+
 void conn_transport_close(juice_agent_t *agent) {
 	if (agent->config.concurrency_mode == JUICE_CONCURRENCY_MODE_POLL)
 		conn_poll_proxy_close(agent);
@@ -309,13 +315,14 @@ int conn_transport_get_server(juice_agent_t *agent, addr_record_t *server) {
 	return conn_poll_proxy_get_server(agent, server);
 }
 
-void conn_tcp_connect(juice_agent_t *agent, const addr_record_t *dst) {
+void conn_tcp_connect(juice_agent_t *agent, const addr_record_t *dst,
+                      const char *hostname, uint16_t port) {
 	if (!agent->conn_impl)
 		return;
 
 	conn_mode_entry_t *entry = get_agent_mode_entry(agent);
 	if (entry->tcp_connect_func)
-		entry->tcp_connect_func(agent, dst);
+		entry->tcp_connect_func(agent, dst, hostname, port);
 }
 
 int conn_get_addrs(juice_agent_t *agent, addr_record_t *records, size_t size) {

@@ -243,6 +243,17 @@ int agent_gather_candidates(juice_agent_t *agent) {
 		return -1;
 	}
 
+	if (conn_transport_ready(agent) != 1) {
+		conn_lock(agent);
+		agent->gathering_pending = true;
+		conn_unlock(agent);
+		conn_interrupt(agent);
+		return 0;
+	}
+	return agent_finish_gathering(agent);
+}
+
+int agent_finish_gathering(juice_agent_t *agent) {
 	addr_record_t records[ICE_MAX_CANDIDATES_COUNT - 1];
 	int records_count = conn_get_addrs(agent, records, ICE_MAX_CANDIDATES_COUNT - 1);
 	addr_record_t transport_server;
@@ -908,13 +919,14 @@ void agent_register_entry_for_candidate_pair(juice_agent_t *agent, ice_candidate
 	entry->record = pair->remote->resolved;
 	entry->relay_entry = relay_entry;
 	if (conn_transport_resolve_hostnames(agent) && !entry->record.len &&
-	    pair->remote->transport == ICE_CANDIDATE_TRANSPORT_UDP &&
 	    !addr_is_numeric_hostname(pair->remote->hostname)) {
 		char *end = NULL;
 		unsigned long port = strtoul(pair->remote->service, &end, 10);
 		if (end && *pair->remote->service && !*end && port > 0 && port <= UINT16_MAX) {
 			entry->destination_hostname = pair->remote->hostname;
 			entry->destination_port = (uint16_t)port;
+			entry->record.socktype = pair->remote->transport == ICE_CANDIDATE_TRANSPORT_UDP ?
+			                         SOCK_DGRAM : SOCK_STREAM;
 		}
 	}
 	juice_random(entry->transaction_id, STUN_TRANSACTION_ID_SIZE);
@@ -925,10 +937,14 @@ void agent_register_entry_for_candidate_pair(juice_agent_t *agent, ice_candidate
 		agent_translate_host_candidate_entry(agent, entry);
 }
 
-int agent_conn_tcp_state(juice_agent_t *agent, const addr_record_t *dst, tcp_state_t state) {
+int agent_conn_tcp_state(juice_agent_t *agent, const addr_record_t *dst,
+                          const char *hostname, uint16_t port, tcp_state_t state) {
 	for (int i = 0; i < agent->entries_count; ++i) {
 		agent_stun_entry_t *entry = agent->entries + i;
-		if (entry_is_tcp(entry) && addr_record_is_equal(&entry->record, dst, true)) {
+		if (entry_is_tcp(entry) &&
+		    ((hostname && entry->destination_hostname && entry->destination_port == port &&
+		      strcmp(entry->destination_hostname, hostname) == 0) ||
+		     (!hostname && addr_record_is_equal(&entry->record, dst, true)))) {
 			entry->tcp_state = state;
 			switch (state) {
 			case TCP_STATE_CONNECTED:
@@ -973,7 +989,8 @@ int agent_bookkeeping(juice_agent_t *agent, timestamp_t *next_timestamp) {
 
 			if (entry_is_tcp(entry)) {
 			    if (entry->tcp_state == TCP_STATE_DISCONNECTED)
-					conn_tcp_connect(agent, &entry->record); // First attempt a TCP connection
+					conn_tcp_connect(agent, &entry->record, entry->destination_hostname,
+				                 entry->destination_port); // First attempt a TCP connection
 
 				if(entry->tcp_state != TCP_STATE_CONNECTED)
 					continue;
@@ -2482,6 +2499,12 @@ int agent_add_local_tcp_active_candidate(juice_agent_t *agent, addr_record_t *re
 
 int agent_add_candidate_pair(juice_agent_t *agent, ice_candidate_t *local, // local may be NULL
                              ice_candidate_t *remote) {
+	if (!remote->resolved.len && !conn_transport_resolve_hostnames(agent) &&
+	    !addr_is_numeric_hostname(remote->hostname)) {
+		JLOG_INFO("Ignoring unresolved remote hostname without proxy DNS");
+		return 0;
+	}
+
 	ice_candidate_pair_t pair;
 	bool is_controlling = agent->mode == AGENT_MODE_CONTROLLING;
 	if (ice_create_candidate_pair(local, remote, is_controlling, &pair)) {
