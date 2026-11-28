@@ -26,9 +26,9 @@ int socks5_event_prepare(socks5_t *proxy, transport_event_t *event);
 int socks5_event_process(socks5_t *proxy, socket_t udp_sock, const transport_event_t *event);
 socks5_tcp_t *socks5_tcp_start(socks5_t *proxy, const addr_record_t *dst,
                                const char *hostname, uint16_t port, socket_t *sock);
-short socks5_tcp_events(const socks5_tcp_t *session);
+unsigned int socks5_tcp_events(const socks5_tcp_t *session);
 timestamp_t socks5_tcp_deadline(const socks5_tcp_t *session);
-int socks5_tcp_process(socks5_tcp_t *session, socket_t sock, short events);
+int socks5_tcp_process(socks5_tcp_t *session, socket_t sock, unsigned int events);
 void socks5_tcp_destroy(socks5_tcp_t *session);
 void socks5_close(socks5_t *proxy);
 bool socks5_proxy_hostnames(const socks5_t *proxy);
