@@ -264,7 +264,17 @@ int conn_send_domain(juice_agent_t *agent, const char *host, uint16_t port, cons
 }
 
 int conn_set_proxy(juice_agent_t *agent, const juice_socks5_proxy_t *config) {
+	if (agent->state != JUICE_STATE_DISCONNECTED || agent->conn_impl ||
+	    agent->candidate_pairs_count || *agent->remote.ice_ufrag)
+		return JUICE_ERR_FAILED;
+
 	if (agent->config.concurrency_mode != JUICE_CONCURRENCY_MODE_POLL)
+		return JUICE_ERR_INVALID;
+
+	if (!config->host || !*config->host || strlen(config->host) > 255 || !config->port ||
+	    !!config->username != !!config->password ||
+	    (config->username && (!*config->username || !*config->password ||
+	                         strlen(config->username) > 255 || strlen(config->password) > 255)))
 		return JUICE_ERR_INVALID;
 
 	return conn_poll_proxy_set(agent, config);
