@@ -147,6 +147,7 @@ JUICE_EXPORT const char *juice_state_to_string(juice_state_t state);
 JUICE_EXPORT int juice_mux_listen(const char *bind_address, int local_port, juice_cb_mux_incoming_t cb, void *user_ptr);
 JUICE_EXPORT int juice_set_ice_tcp_mode(juice_agent_t *agent, juice_ice_tcp_mode_t ice_tcp_mode);
 
+// Configure before setting the remote description or gathering candidates.
 JUICE_EXPORT int juice_set_socks5_proxy(juice_agent_t *agent, const juice_socks5_proxy_t *proxy);
 
 // ICE server
