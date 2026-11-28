@@ -66,12 +66,12 @@ int conn_send(juice_agent_t *agent, const addr_record_t *dst, const char *data, 
 int conn_send_domain(juice_agent_t *agent, const char *host, uint16_t port, const char *data,
                      size_t size);
 int conn_set_proxy(juice_agent_t *agent, const juice_socks5_proxy_t *config);
-void conn_proxy_destroy(juice_agent_t *agent);
-bool conn_proxy_enabled(const juice_agent_t *agent);
-bool conn_proxy_hostnames(const juice_agent_t *agent);
-int conn_proxy_open(juice_agent_t *agent, const udp_socket_config_t *config);
-void conn_proxy_close(juice_agent_t *agent);
-int conn_proxy_get_server(juice_agent_t *agent, addr_record_t *server);
+void conn_transport_destroy(juice_agent_t *agent);
+bool conn_transport_enabled(const juice_agent_t *agent);
+bool conn_transport_resolve_hostnames(const juice_agent_t *agent);
+int conn_transport_open(juice_agent_t *agent, const udp_socket_config_t *config);
+void conn_transport_close(juice_agent_t *agent);
+int conn_transport_get_server(juice_agent_t *agent, addr_record_t *server);
 void conn_tcp_connect(juice_agent_t *agent, const addr_record_t *dst);
 int conn_get_addrs(juice_agent_t *agent, addr_record_t *records, size_t size);
 
