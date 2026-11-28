@@ -452,8 +452,8 @@ void conn_poll_change_tcp_state(juice_agent_t *agent, tcp_state_t state) {
 	conn_impl_t *conn_impl = agent->conn_impl;
 	if (conn_impl->tcp_state != state) {
 		if (conn_impl->tcp_state == TCP_STATE_CONNECTING && state != TCP_STATE_CONNECTING &&
-		    conn_impl->socks5_tcp) {
-			socks5_tcp_destroy(conn_impl->socks5_tcp);
+		    conn_impl->transport_tcp) {
+			agent_transport_tcp_destroy(conn_impl->transport_tcp);
 			conn_impl->transport_tcp = NULL;
 		}
 		switch(state) {
@@ -517,7 +517,7 @@ int conn_poll_process(conn_registry_t *registry, pfds_record_t *pfds) {
 		if (i >= pfds->size)
 			break;
 
-		if (agent->conn_transport) {
+		if (agent_transport_enabled(agent)) {
 			struct pollfd *proxy_pfd = pfds->pfds + i++;
 			int ret = agent_transport_poll_process(agent, proxy_pfd);
 			int open_status = agent_transport_ready(agent);
@@ -562,7 +562,7 @@ int conn_poll_process(conn_registry_t *registry, pfds_record_t *pfds) {
 		i++;
 		if (agent_transport_enabled(agent) && conn_impl->state == CONN_STATE_FINISHED) {
 			mutex_lock(&conn_impl->send_mutex);
-			conn_poll_proxy_close(agent);
+			agent_transport_close(agent);
 			mutex_unlock(&conn_impl->send_mutex);
 		}
 
@@ -628,7 +628,7 @@ int conn_poll_init(juice_agent_t *agent, conn_registry_t *registry, udp_socket_c
 		return -1;
 	}
 
-	conn_impl->udp_sock = agent_transport_udp_socket(agent, udp_create_socket(config));
+	conn_impl->udp_sock = agent_transport_udp_socket(agent, agent_transport_enabled(agent) ? INVALID_SOCKET : udp_create_socket(config));
 	if (conn_impl->udp_sock == INVALID_SOCKET) {
 		JLOG_ERROR("UDP socket creation failed");
 		free(conn_impl);
@@ -639,7 +639,7 @@ int conn_poll_init(juice_agent_t *agent, conn_registry_t *registry, udp_socket_c
 	conn_impl->registry = registry;
 	conn_impl->tcp_sock = INVALID_SOCKET;
 	conn_impl->tcp_state = TCP_STATE_DISCONNECTED;
-	conn_impl->socks5_tcp = NULL;
+	conn_impl->transport_tcp = NULL;
 	memset(&conn_impl->tcp_ice_write_context, 0, sizeof(tcp_ice_write_context_t));
 	memset(&conn_impl->tcp_ice_read_context, 0, sizeof(tcp_ice_read_context_t));
 
@@ -713,7 +713,7 @@ int conn_poll_send(juice_agent_t *agent, const addr_record_t *dst, const char *d
 	JLOG_VERBOSE("Sending datagram, size=%d", size);
 
 	int ret;
-	if (dst->socktype == SOCK_STREAM && (!agent->conn_transport || conn_impl->tcp_state == TCP_STATE_CONNECTED)) {
+	if (dst->socktype == SOCK_STREAM && (!agent_transport_enabled(agent) || conn_impl->tcp_state == TCP_STATE_CONNECTED)) {
 		tcp_ice_write_context_t *context = &conn_impl->tcp_ice_write_context;
 		if (!context->pending) {
 			ret = tcp_ice_write(conn_impl->tcp_sock, data, size, context);
@@ -752,7 +752,7 @@ int conn_poll_send(juice_agent_t *agent, const addr_record_t *dst, const char *d
 
 int conn_poll_send_domain(juice_agent_t *agent, const char *host, uint16_t port,
                           const char *data, size_t size, int ds) {
-	if (!agent->conn_transport || !agent->conn_impl)
+	if (!agent_transport_enabled(agent) || !agent->conn_impl)
 		return -1;
 	conn_impl_t *conn_impl = agent->conn_impl;
 	mutex_lock(&conn_impl->send_mutex);
